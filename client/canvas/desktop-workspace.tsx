@@ -20,7 +20,7 @@ import { openExternalLink } from "../open-url";
 import { useCommandRegistration, type CommandDescriptor } from "../platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { queryKeys, usePluginQueryClient } from "../queries/keys";
-import { canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries } from "./desktop-meta-rpc";
+import { canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries, readCachedDashboard } from "./desktop-meta-rpc";
 import {
   CanvasSessionProvider,
   CanvasUiProvider,
@@ -37,8 +37,6 @@ import {
   DesktopCommandPalette,
   type CommandPaletteItem,
 } from "./desktop-command-palette";
-import { DesktopCompare } from "./desktop-compare";
-import { DesktopDemo } from "./desktop-demo";
 import { DesktopDrawer } from "./desktop-drawer";
 import {
   DesktopAddArtboardModal,
@@ -49,11 +47,11 @@ import {
   type SaveArtboardContentPayload,
 } from "./desktop-modals";
 import { DesktopOverview } from "./desktop-overview";
-import { DesktopPresent } from "./desktop-present";
 import { DesktopReport } from "./desktop-report";
 import { DesktopSidebar } from "./desktop-sidebar";
 import { DesktopConfirmCard, DesktopTopbar } from "./desktop-topbar";
 import { canPickFiles, downloadZipBase64 } from "./files";
+import { loadDesktopModesChunk, peekDesktopModesChunk, type DesktopModesChunkModule } from "./load-desktop-modes-chunk";
 import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import { useDesignController } from "./use-design-controller";
@@ -218,6 +216,9 @@ export function DesktopWorkspace({
   const [metaOverride, setMetaOverride] = useState<DesktopMetaLinksSavedPayload | null>(null);
   const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
+  const [modesModule, setModesModule] = useState<DesktopModesChunkModule | null>(() => peekDesktopModesChunk());
+  const [modesError, setModesError] = useState<string | null>(null);
+  const [modesAttempt, setModesAttempt] = useState(0);
   const landed = useRef<string | null>(null);
   const focusedSelectionRef = useRef<string | null>(null);
   const lightboxCloseRef = useRef<(() => void) | null>(null);
@@ -619,6 +620,30 @@ export function DesktopWorkspace({
   }, [t, toast]);
 
   const showCanvas = mode.kind === "board" && !baselineVersion;
+  const needsModesChunk = mode.kind === "present" || mode.kind === "demo" || mode.kind === "compare";
+  useEffect(() => {
+    if (!needsModesChunk) return;
+    const cached = peekDesktopModesChunk();
+    if (cached) {
+      setModesModule(prev => (prev === cached ? prev : cached));
+      setModesError(null);
+      return;
+    }
+    let live = true;
+    setModesError(null);
+    loadDesktopModesChunk(effectiveCallRpc).then(
+      mod => {
+        if (!live) return;
+        setModesModule(mod);
+        setModesError(null);
+      },
+      err => {
+        if (!live) return;
+        setModesError(describeError(err));
+      },
+    );
+    return () => { live = false; };
+  }, [effectiveCallRpc, modesAttempt, needsModesChunk]);
   const selectedReport = mode.kind === "report" ? view?.reports.find((r) => r.id === mode.id) ?? null : null;
   const preferEditMode = !effectiveReadOnly && (starter || !agentId);
   const [canvasInteractionMode, setCanvasInteractionMode] = useState<ActiveCanvasMode>(() =>
@@ -832,9 +857,7 @@ export function DesktopWorkspace({
     }
     const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
     const taskIds = [...new Set(rawIds.filter(Boolean))];
-    const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(
-      queryKeys.dashboard(resolvedHostId),
-    );
+    const dash = readCachedDashboard(queryClient, resolvedHostId);
     const titleById = new Map<string, string>();
     for (const b of dash?.boards ?? []) {
       for (const it of b?.items ?? []) {
@@ -914,7 +937,7 @@ export function DesktopWorkspace({
         return [
           mi("refresh", t("menuRefresh"), "RefreshCw", () => void controller.refreshAfterMutation()),
           ...(!effectiveReadOnly && workflow?.state === "drafting" ? [mi("to-in-review", t("statusSwitchToInReview"), "CheckCircle2", () => void switchReviewDraftAction("in_review"))] : []),
-          ...(!effectiveReadOnly && (workflow?.state === "in_review" || workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered") ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
+          ...(!effectiveReadOnly && (workflow?.state === "in_review" || workflow?.state === "approved") ? [mi("back-to-draft", t("statusBackToDraft"), "RotateCcw", () => void switchReviewDraftAction("drafting"))] : []),
           ...(workflowMenuFlags.showConfirmDesignInMenu ? [mi("confirm-design", t("actionConfirmDesign"), "CheckCircle2", () => openConfirm("approve"))] : []),
           ...(manifest && canPickFiles ? [mi("export-zip", t("deliverExportZip"), "Download", () => void exportZipAction())] : []),
           ...(onRenameDesign && !isReadOnly ? [mi("rename", t("renameDesign"), "Pencil", onRenameDesign, false, false)] : []),
@@ -1234,6 +1257,26 @@ export function DesktopWorkspace({
   );
   const iconBox = { width: 26, height: 26, borderRadius: radius.sm, alignItems: "center" as const, justifyContent: "center" as const, backgroundColor: colors.surface0 };
 
+  const resolvedModes = modesModule ?? peekDesktopModesChunk();
+  const DesktopDemoComp = resolvedModes?.DesktopDemo ?? null;
+  const DesktopCompareComp = resolvedModes?.DesktopCompare ?? null;
+  const DesktopPresentComp = resolvedModes?.DesktopPresent ?? null;
+  const renderModesFallback = (onExitFallback?: () => void) => (
+    <View style={{ flex: 1, minHeight: 0, alignItems: "center", justifyContent: "center", gap: 10, padding: space.xl, backgroundColor: colors.surface0 }}>
+      <Text style={{ color: modesError ? danger : muted, fontSize: fontSize.small, maxWidth: 420, textAlign: "center" }}>
+        {modesError ? t("error", { error: modesError }) : t("loading")}
+      </Text>
+      {modesError ? (
+        <View style={{ flexDirection: "row", alignItems: "center", gap: space.sm }}>
+          {wBtn(t("retry"), () => setModesAttempt(v => v + 1), { flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface1 }, sl(t("retry"), colors.foreground, fontSize.small))}
+          {onExitFallback
+            ? wBtn(t("close"), onExitFallback, { flexShrink: 0, minHeight: 32, justifyContent: "center", paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: colors.border, backgroundColor: colors.surface0 }, sl(t("close"), muted, fontSize.small))
+            : null}
+        </View>
+      ) : null}
+    </View>
+  );
+
   return (
     <CanvasSessionProvider value={sessionContextValue}>
       <CanvasUiProvider value={uiContextValue}>
@@ -1241,15 +1284,18 @@ export function DesktopWorkspace({
           <DesktopTopbar />
 
           {isDemoMode && displayedView ? (
-            <DesktopDemo
-              theme={theme}
-              view={displayedView}
-              t={t}
-              initialArtboardId={selectedArtboard}
-              busy={actionBusy === "publish-demo"}
-              onCopyDemoLink={() => void controller.publish({ preferDemo: true })}
-              onExit={() => setMode({ kind: "present" })}
-            />
+            DesktopDemoComp ? (
+              <DesktopDemoComp
+                theme={theme}
+                view={displayedView}
+                t={t}
+                initialArtboardId={selectedArtboard}
+                busy={actionBusy === "publish-demo"}
+                handleTopEscape={handleTopEscape}
+                onCopyDemoLink={() => void controller.publish({ preferDemo: true })}
+                onExit={() => setMode({ kind: "present" })}
+              />
+            ) : renderModesFallback(() => setMode({ kind: "overview" }))
           ) : null}
 
           <View style={{ flex: 1, minHeight: 0, flexDirection: "row", display: isDemoMode ? "none" : "flex" }}>
@@ -1330,40 +1376,45 @@ export function DesktopWorkspace({
                   ) : null}
 
                   {mode.kind === "compare" && view ? (
-                    <DesktopCompare
-                      theme={theme}
-                      t={t}
-                      hostId={resolvedHostId}
-                      workspaceId={workspaceId}
-                      slug={entry.slug}
-                      baselineVersion={mode.baselineVersion}
-                      rightVersionId={mode.rightVersionId}
-                      availableBaselines={availableBaselines}
-                      versionNodes={versionNodes}
-                      workingView={view}
-                      initialArtboardId={selectedArtboard}
-                      callRpc={callRpc}
-                      onChangeBaseline={(nextVer) => setMode({ ...mode, baselineVersion: nextVer })}
-                      onChangeRightVersion={(nextRight) => setMode({ ...mode, rightVersionId: nextRight })}
-                      onExit={() => setMode({ kind: mode.returnTo })}
-                    />
+                    DesktopCompareComp ? (
+                      <DesktopCompareComp
+                        theme={theme}
+                        t={t}
+                        hostId={resolvedHostId}
+                        workspaceId={workspaceId}
+                        slug={entry.slug}
+                        baselineVersion={mode.baselineVersion}
+                        rightVersionId={mode.rightVersionId}
+                        availableBaselines={availableBaselines}
+                        versionNodes={versionNodes}
+                        workingView={view}
+                        initialArtboardId={selectedArtboard}
+                        callRpc={callRpc}
+                        onChangeBaseline={(nextVer) => setMode({ ...mode, baselineVersion: nextVer })}
+                        onChangeRightVersion={(nextRight) => setMode({ ...mode, rightVersionId: nextRight })}
+                        onExit={() => setMode({ kind: mode.returnTo })}
+                      />
+                    ) : renderModesFallback(() => setMode({ kind: mode.returnTo }))
                   ) : displayedView && mode.kind === "present" ? (
-                    <DesktopPresent
-                      theme={theme}
-                      view={displayedView}
-                      t={t}
-                      openByArtboard={baselineVersion ? new Map() : openByArtboard}
-                      readOnly={isReadOnly || baselineVersion !== null}
-                      focusArtboardId={selectedArtboard}
-                      focusSeq={presentFocusSeq}
-                      onActiveArtboardChange={setSelectedArtboard}
-                      onAnnotateArtboard={(id) => openBoard(id)}
-                      onAddComment={addCommentForSlide}
-                      onUpdateComment={updateCommentForSlide}
-                      onDeleteComment={controller.deleteCommentInPlace}
-                      registerLightboxClose={registerLightboxClose}
-                      onOpenCommandPalette={() => setCommandPaletteOpen(true)}
-                    />
+                    DesktopPresentComp ? (
+                      <DesktopPresentComp
+                        theme={theme}
+                        view={displayedView}
+                        t={t}
+                        openByArtboard={baselineVersion ? new Map() : openByArtboard}
+                        readOnly={isReadOnly || baselineVersion !== null}
+                        focusArtboardId={selectedArtboard}
+                        focusSeq={presentFocusSeq}
+                        handleTopEscape={handleTopEscape}
+                        onActiveArtboardChange={setSelectedArtboard}
+                        onAnnotateArtboard={(id) => openBoard(id)}
+                        onAddComment={addCommentForSlide}
+                        onUpdateComment={updateCommentForSlide}
+                        onDeleteComment={controller.deleteCommentInPlace}
+                        registerLightboxClose={registerLightboxClose}
+                        onOpenCommandPalette={() => setCommandPaletteOpen(true)}
+                      />
+                    ) : renderModesFallback(() => setMode({ kind: "overview" }))
                   ) : (
                     <View style={{ flex: 1, minHeight: 0, alignItems: "center" }}>
                       <View style={{ width: "100%", maxWidth: 1040, flex: 1, minHeight: 0, ...WEB_SCROLL_Y }}>

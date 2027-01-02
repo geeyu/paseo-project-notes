@@ -521,5 +521,7 @@
   "editContentReloadSource": "重新加载最新源码",
   "actionBusyHint": "当前有其他操作正在进行，请稍候再保存",
   "versionForkShort": "分叉",
-  "mobileForkFromLabel": "基于 {{version}} 创建新分支"
+  "mobileForkFromLabel": "基于 {{version}} 创建新分支",
+  "mobilePresetDiagram": "图表",
+  "mobileEditArtboard": "重命名 / 改宽"
 }

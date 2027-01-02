@@ -96,8 +96,10 @@ describe("workflow-store statechart unification, stateHistory audit & workflow.j
       const meta = await readDesignMeta(env);
       expect((meta[`${key}/${slug}`] as { workflowState?: string } | undefined)?.workflowState).toBeUndefined();
       const db = openUnifiedDb(dataRoot, env);
-      const row = db.prepare("SELECT workflow_state FROM design_records WHERE id = ?").get(`${key}/${slug}`) as { workflow_state: string | null } | undefined;
-      expect(row?.workflow_state ?? null).toBeNull();
+      const cols = (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+      expect(cols).not.toContain("workflow_state");
+      expect(cols).not.toContain("pool_id");
+      expect(cols).not.toContain("note_id");
     };
 
     // 1. submitReview: drafting -> in_review
@@ -130,13 +132,15 @@ describe("workflow-store statechart unification, stateHistory audit & workflow.j
     expect(approved.workflow.stateHistory?.at(-1)).toMatchObject({ from: "in_review", to: "approved", actor: "user" });
     await expectWorkflowSsot("approved");
 
-    // 4. startRevision: approved -> revising
+    // 4. startRevision: approved -> drafting (preserving activeBaseline & bumping workingVersion)
     const wf4 = await startRevision(root, slug, "Refine header", "2026-12-29T04:00:00.000Z", key, env);
-    expect(wf4.state).toBe("revising");
-    expect(wf4.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
-    await expectWorkflowSsot("revising");
+    expect(wf4.state).toBe("drafting");
+    expect(wf4.activeBaseline).toBe("v1.0");
+    expect(wf4.workingVersion).toBe("v1.1");
+    expect(wf4.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+    await expectWorkflowSsot("drafting");
 
-    // 5. discardRevision: revising -> approved
+    // 5. discardRevision: drafting (with activeBaseline) -> approved
     const wf5 = await discardRevision(
       root,
       slug,
@@ -147,17 +151,18 @@ describe("workflow-store statechart unification, stateHistory audit & workflow.j
       env,
     );
     expect(wf5.state).toBe("approved");
-    expect(wf5.stateHistory?.at(-1)).toMatchObject({ from: "revising", to: "approved", actor: "user" });
+    expect(wf5.stateHistory?.at(-1)).toMatchObject({ from: "drafting", to: "approved", actor: "user" });
     await expectWorkflowSsot("approved");
 
-    // 6. enterRevisingIfApproved: approved -> revising
+    // 6. enterRevisingIfApproved: approved -> drafting (preserving activeBaseline)
     await enterRevisingIfApproved(root, slug, key, env);
     const wf6 = await readWorkflow(root, slug, key, env);
-    expect(wf6.state).toBe("revising");
-    expect(wf6.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
-    await expectWorkflowSsot("revising");
+    expect(wf6.state).toBe("drafting");
+    expect(wf6.activeBaseline).toBe("v1.0");
+    expect(wf6.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+    await expectWorkflowSsot("drafting");
 
-    // Discard back to approved, then test #7 recordRevisionChange: approved -> revising
+    // Discard back to approved, then test #7 recordRevisionChange: approved -> drafting
     await discardRevision(root, slug, { requestId: "req-discard-2" }, "2026-12-29T06:00:00.000Z", async () => undefined, key, env);
     const wf7 = await recordRevisionChange(
       root,
@@ -167,58 +172,50 @@ describe("workflow-store statechart unification, stateHistory audit & workflow.j
       key,
       env,
     );
-    expect(wf7.workflow.state).toBe("revising");
-    expect(wf7.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "agent" });
-    await expectWorkflowSsot("revising");
+    expect(wf7.workflow.state).toBe("drafting");
+    expect(wf7.workflow.activeBaseline).toBe("v1.0");
+    expect(wf7.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "agent" });
+    await expectWorkflowSsot("drafting");
 
-    // Discard back to approved, then test transitionAfterCommentsSent (approved -> revising)
+    // Discard back to approved, then test transitionAfterCommentsSent (approved -> drafting)
     await discardRevision(root, slug, { requestId: "req-discard-3" }, "2026-12-29T08:00:00.000Z", async () => undefined, key, env);
     await transitionAfterCommentsSent(root, slug, key, env);
     const wfCommentsOnApproved = await readWorkflow(root, slug, key, env);
-    expect(wfCommentsOnApproved.state).toBe("revising");
-    expect(wfCommentsOnApproved.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "revising", actor: "user" });
-    await expectWorkflowSsot("revising");
+    expect(wfCommentsOnApproved.state).toBe("drafting");
+    expect(wfCommentsOnApproved.activeBaseline).toBe("v1.0");
+    expect(wfCommentsOnApproved.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+    await expectWorkflowSsot("drafting");
 
-    // Discard back to approved, then test #8 reconcileDesignWorkflow: approved -> implementing -> delivered
+    // Discard back to approved, then test #8 reconcileDesignWorkflow records delivery proof while keeping state `approved`
     await discardRevision(root, slug, { requestId: "req-discard-4" }, "2026-12-29T09:00:00.000Z", async () => undefined, key, env);
-    const rec1 = await reconcileDesignWorkflow(
-      root,
-      slug,
-      { targetState: "implementing", actor: "reconciler", reason: "Dev started" },
-      "2026-12-29T10:00:00.000Z",
-      key,
-      env,
-    );
-    expect(rec1.changed).toBe(true);
-    expect(rec1.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "implementing", actor: "reconciler" });
-    await expectWorkflowSsot("implementing");
-
     const rec2 = await reconcileDesignWorkflow(
       root,
       slug,
-      { targetState: "delivered", actor: "reconciler", reason: "Shipped" },
+      { actor: "reconciler", reason: "Shipped", delivery: { summary: "Shipped" } },
       "2026-12-29T11:00:00.000Z",
       key,
       env,
     );
     expect(rec2.changed).toBe(true);
-    expect(rec2.workflow.stateHistory?.at(-1)).toMatchObject({ from: "implementing", to: "delivered", actor: "reconciler" });
-    await expectWorkflowSsot("delivered");
+    expect(rec2.workflow.state).toBe("approved");
+    expect(rec2.workflow.delivery?.summary).toBe("Shipped");
+    expect(rec2.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "approved", actor: "reconciler" });
+    await expectWorkflowSsot("approved");
 
-    // 9. undoLastReconcile: delivered -> implementing
+    // 9. undoLastReconcile: clears reconciler delivery & locks state on `approved`
     const undone = await undoLastReconcile(root, slug, {}, "2026-12-29T12:00:00.000Z", key, env);
-    expect(undone.restoredState).toBe("implementing");
-    expect(undone.workflow.stateHistory?.at(-1)).toMatchObject({ from: "delivered", to: "implementing", actor: "user" });
-    await expectWorkflowSsot("implementing");
+    expect(undone.restoredState).toBe("approved");
+    expect(undone.workflow.delivery).toBeNull();
+    expect(undone.workflow.userLockedState).toBe(true);
+    await expectWorkflowSsot("approved");
 
     // 10. setLibraryDesignState delegates through workflow-store & DESIGN_TRANSITION_TABLE
-    await expect(setLibraryDesignState(key, slug, "approved", env)).rejects.toThrow(/approveDesign/);
     const manual = await setLibraryDesignState(key, slug, "drafting", env);
     expect(manual.state).toBe("drafting");
+    await expect(setLibraryDesignState(key, slug, "approved", env)).rejects.toThrow(/approveDesign/);
     const finalWf = await readWorkflow(root, slug, key, env);
-    expect(finalWf.stateHistory?.at(-1)).toMatchObject({ from: "implementing", to: "drafting", actor: "user" });
-    // Every single one of the transitions above recorded an audit entry (15 transitions total).
-    expect(finalWf.stateHistory?.length).toBeGreaterThanOrEqual(15);
+    expect(finalWf.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
+    expect(finalWf.stateHistory?.length).toBeGreaterThanOrEqual(14);
     await expectWorkflowSsot("drafting");
     expect(home).toBeTruthy();
   });
@@ -415,10 +412,10 @@ describe("deleteDesign handler SQLite cleanup + stateBus & modern design tool st
     );
     expect((await readWorkflow(root, slug, key, env)).state).toBe("approved");
 
-    // addManualArtboard acquires withDesignDirLock and transitions approved -> revising cleanly (zero deadlock).
+    // addManualArtboard acquires withDesignDirLock and transitions approved -> drafting revision cleanly (zero deadlock).
     const added = await store.addManualArtboard(root, slug, { title: "Second Board" }, key, env);
     expect(added.artboard.id).toBe("second-board");
-    expect((await readWorkflow(root, slug, key, env)).state).toBe("revising");
+    expect((await readWorkflow(root, slug, key, env)).state).toBe("drafting");
 
     // Hold withDesignDirLock while invoking saveArtboardContent and moveArtboard -> both must wait until lock release!
     const timeline: string[] = [];

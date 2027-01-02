@@ -16,8 +16,9 @@ import {
 } from "../../shared/canvas/design";
 import type { ArtboardView } from "../../shared/canvas/rpc";
 import { atomicWriteFile } from "../atomic-io";
+import { loadColdExport, type ColdLoaderOptions } from "../cold-loader";
 import { designGuide, GUIDE_START, LEGACY_GUIDE_START } from "./guide";
-import { inlineHtml, type InlineAssetMemo } from "./inline";
+import type { InlineAssetMemo } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { ensureDesign, type EnsureDesignOptions } from "./repo";
 
@@ -193,6 +194,7 @@ const artboardRenderCache = new LRUCache<string, CachedArtboardRender>({
 
 export interface RenderArtboardOptions {
   assetMemo?: InlineAssetMemo;
+  coldLoader?: ColdLoaderOptions;
 }
 
 /** One artboard as the canvas shows it: the inlined page, or the image file as a data URI. */
@@ -204,7 +206,10 @@ export async function renderArtboard(
   env?: Record<string, string | undefined>,
   options?: RenderArtboardOptions,
 ): Promise<ArtboardView> {
-  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard, options);
+  const effectiveOptions: RenderArtboardOptions | undefined = options?.coldLoader || !env
+    ? options
+    : { ...options, coldLoader: { env } };
+  return renderArtboardFromDir(designDir(root, slug, designKey, env), artboard, effectiveOptions);
 }
 
 export async function renderArtboardFromDir(
@@ -290,6 +295,7 @@ export async function renderArtboardFromDir(
       }
     }
     const source = await readFile(file, "utf8");
+    const { inlineHtml } = await loadColdExport(options?.coldLoader);
     const { html, files } = await inlineHtml(
       source,
       file,

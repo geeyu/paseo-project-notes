@@ -495,16 +495,13 @@ export function isLifecycleManagedLaunch(record: {
 }
 
 // ---------------------------------------------------------------------------
-// 4. Design Lifecycle Statechart
+// 4. Design Lifecycle Statechart (3-state physical model: drafting / in_review / approved)
 // ---------------------------------------------------------------------------
 
 export const DESIGN_LIFECYCLE_STATES = [
   "drafting",
   "in_review",
   "approved",
-  "implementing",
-  "delivered",
-  "revising",
 ] as const;
 
 export type DesignTransitionActor = "user" | "agent" | "reconciler";
@@ -515,21 +512,16 @@ export type DesignTransitionEvent =
   | "START_REVISION"
   | "DISCARD_REVISION"
   | "COMMENTS_SENT"
-  | "START_IMPLEMENTING"
-  | "MARK_DELIVERED"
   | "UNDO_RECONCILE"
   | "MANUAL_OVERRIDE";
 
-/** Immutable legal transition matrix for Design Canvas lifecycle states. */
+/** Immutable legal transition matrix for canonical 3-state Design Canvas lifecycle. */
 export const DESIGN_TRANSITION_TABLE: Readonly<
   Record<DesignLifecycleState, readonly DesignLifecycleState[]>
 > = Object.freeze({
-  drafting: Object.freeze(["in_review", "approved", "implementing", "delivered"] as const),
-  in_review: Object.freeze(["drafting", "approved", "implementing", "delivered"] as const),
-  approved: Object.freeze(["revising", "implementing", "delivered"] as const),
-  implementing: Object.freeze(["approved", "delivered", "revising"] as const),
-  delivered: Object.freeze(["approved", "revising"] as const),
-  revising: Object.freeze(["approved", "implementing", "delivered"] as const),
+  drafting: Object.freeze(["in_review", "approved"] as const),
+  in_review: Object.freeze(["drafting", "approved"] as const),
+  approved: Object.freeze(["drafting"] as const),
 });
 
 export interface DesignTransitionOptions {
@@ -543,13 +535,12 @@ export type DesignTransitionResult =
   | { ok: false; reason: string };
 
 /**
- * Evaluates a Design lifecycle transition against `DESIGN_TRANSITION_TABLE` and hard invariants:
+ * Evaluates a Design lifecycle transition against the 3-state `DESIGN_TRANSITION_TABLE` and hard invariants:
  * - Entering `"approved"` from any non-approved state ALWAYS requires `hasBaseline: true` and `actor: "user"`
  *   (cannot be bypassed even with `force: true` so baselines are never forged without a locked snapshot).
- * - `actor: "reconciler"` may only advance to `"implementing"` or `"delivered"` (or remain on the same state).
- * - Entering `"revising"` from `"approved"` requires `hasBaseline: true` unless `force: true`.
- * - Non-forced transitions outside `DESIGN_TRANSITION_TABLE[current]` are rejected; `actor: "user"` with
- *   `force: true` permits manual rollbacks/overrides to any non-`approved` state (or undo of a prior reconcile).
+ * - `actor: "reconciler"` never mutates a design's lifecycle state (only `current === target` no-op passes).
+ * - Entering `"drafting"` from `"approved"` (starting a revision) requires `hasBaseline: true` unless `force: true`.
+ * - `actor: "user"` with `force: true` permits manual rollbacks/overrides to any non-`approved` state.
  */
 export function transitionDesignState(
   current: DesignLifecycleState,
@@ -579,17 +570,17 @@ export function transitionDesignState(
     }
   }
 
-  if (actor === "reconciler" && target !== "implementing" && target !== "delivered") {
+  if (actor === "reconciler") {
     return {
       ok: false,
-      reason: `Reconciler only allows transitioning design state to implementing or delivered, not ${target}`,
+      reason: `Reconciler cannot transition design lifecycle state (${current} -> ${target}); designs are human-controlled`,
     };
   }
 
-  if (current === "approved" && target === "revising" && !hasBaseline && !force) {
+  if (current === "approved" && target === "drafting" && !hasBaseline && !force) {
     return {
       ok: false,
-      reason: "Cannot enter revising from approved without an active baseline",
+      reason: "Cannot start revision from approved without an active baseline",
     };
   }
 

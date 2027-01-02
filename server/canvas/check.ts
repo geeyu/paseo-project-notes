@@ -10,7 +10,10 @@ import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import type { DesignArchetype } from "../../shared/canvas/design";
 import { auditRuleContrast, auditSemanticTokens, type CssVarEntry } from "./color-gate";
 import { generateCss, parseCss, walkCss, type CssNode } from "./css-ast";
+import { htmlUsesCssVariable } from "./css-var-scan";
 import { auditSvgElements } from "./svg-gate";
+
+export { htmlUsesCssVariable };
 
 export type FindingCategory = "html" | "css" | "color" | "svg" | "a11y";
 export type FindingLevel = "error" | "warn";
@@ -343,35 +346,6 @@ function scanCssBlocks(blocks: readonly CssBlock[], file: string): CssScanSummar
   }
 
   return summary;
-}
-
-/** Whether a page's HTML (with inlined `<style>` / `style="..."`) actually reads CSS custom property `name` via `var(...)`. */
-export function htmlUsesCssVariable(html: string, name: string): boolean {
-  const doc = parse(html, { sourceCodeLocationInfo: true });
-  const blocks: CssBlock[] = [];
-  walkElements(doc, (element) => {
-    const tag = element.tagName.toLowerCase();
-    if (tag === "style") {
-      blocks.push({ css: visibleText(element), baseLine: 1, context: "stylesheet" });
-    }
-    const style = element.attrs.find((attr) => !attr.prefix && attr.name.toLowerCase() === "style")?.value;
-    if (style && style.includes("var(")) {
-      blocks.push({ css: style, baseLine: 1, context: "declarationList" });
-    }
-  });
-  for (const block of blocks) {
-    const ast = parseCssSafe(block.css, block.context);
-    if (!ast) continue;
-    let found = false;
-    walkCss(ast, (node) => {
-      if (node.type === "Function" && node.name.toLowerCase() === "var") {
-        const first = node.children.first;
-        if (first?.type === "Identifier" && first.name === name) found = true;
-      }
-    });
-    if (found) return true;
-  }
-  return false;
 }
 
 const MESSAGES = {

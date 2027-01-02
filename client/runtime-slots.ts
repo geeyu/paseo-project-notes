@@ -50,6 +50,8 @@ export interface PaseoProjectNotesRuntimeSlots {
   ownerListeners: Set<() => void>;
   iframeRuntimeSlots: Record<IframeRuntimeKind, IframeRuntimeSlot>;
   canvasChunkSlot: CanvasChunkRuntimeSlot;
+  desktopModesChunkSlot: CanvasChunkRuntimeSlot;
+  sharedModules: Map<string, unknown>;
 }
 
 interface RuntimeCleanupEntry {
@@ -124,6 +126,8 @@ function isValidContainer(candidate: unknown): candidate is RuntimeSlotsContaine
     && record.ownerListeners instanceof Set
     && isValidIframeRuntimeSlots(record.iframeRuntimeSlots)
     && isValidCanvasChunkSlot(record.canvasChunkSlot)
+    && isValidCanvasChunkSlot(record.desktopModesChunkSlot)
+    && record.sharedModules instanceof Map
     && record[CLEANUPS_SYM] instanceof Map
     && record[WORKBENCH_CANCELERS_SYM] instanceof WeakMap;
 }
@@ -146,6 +150,8 @@ function createRuntimeSlotsContainer(): RuntimeSlotsContainer {
       preview: createIframeRuntimeSlot(),
     },
     canvasChunkSlot: createCanvasChunkSlot(),
+    desktopModesChunkSlot: createCanvasChunkSlot(),
+    sharedModules: new Map(),
     [CLEANUPS_SYM]: new Map(),
     [WORKBENCH_CANCELERS_SYM]: new WeakMap(),
   };
@@ -276,6 +282,13 @@ export function disposeRuntimeSlots(): void {
   container.canvasChunkSlot.loaded = null;
   container.canvasChunkSlot.pending = null;
   container.canvasChunkSlot.textHash = null;
+
+  container.desktopModesChunkSlot.generation += 1;
+  container.desktopModesChunkSlot.loaded = null;
+  container.desktopModesChunkSlot.pending = null;
+  container.desktopModesChunkSlot.textHash = null;
+
+  container.sharedModules.clear();
 
   container[CLEANUPS_SYM].clear();
   container[WORKBENCH_CANCELERS_SYM] = new WeakMap();

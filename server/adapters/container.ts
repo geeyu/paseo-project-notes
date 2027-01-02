@@ -17,6 +17,7 @@ import { createAdminTools } from "../admin-tools";
 import { createAgentWatcher } from "../agent-wake";
 import { resolveAnalysisAgent } from "../analyze";
 import { closeAllWatchers } from "../canvas/watcher";
+import { loadColdExport } from "../cold-loader";
 import { ComposerLibrary } from "../composer";
 import { DashboardService, ProjectDirectory } from "../dashboard";
 import { DeferredSend } from "../deferred-send";
@@ -39,8 +40,8 @@ import { SpaceContextProjection } from "../projections/space-context-projection"
 import { PromptStore } from "../prompt-store";
 import { QuickPrompts } from "../quick";
 import { StateReconciler } from "../reconciler";
-import { listExportRecords, reportRoot, reviveServingHub } from "../report";
-import { stopHubProcess } from "../report-server";
+import { listExportRecords } from "../report/export-store";
+import { reportRoot } from "../report/types";
 import { DesignWorkflowService } from "../services/design-workflow-service";
 import { PoolService } from "../services/pool-service";
 import { SpaceBindingService } from "../services/space-binding-service";
@@ -90,8 +91,15 @@ export interface CreatePluginContainerOptions {
 }
 
 /** Stops the recorded share hub after verifying its identity; exported for unload/cleanup tests. */
-export function disposeReportHub(): Promise<void> {
-  return stopHubProcess(reportRoot()).catch(() => undefined);
+export async function disposeReportHub(): Promise<void> {
+  const root = reportRoot();
+  if (!existsSync(unifiedDbPath(root))) return;
+  try {
+    const { stopHubProcess } = await loadColdExport();
+    await stopHubProcess(root);
+  } catch {
+    /* ignore shutdown cleanup errors */
+  }
 }
 
 export async function stopReportHubIfIdle(): Promise<void> {
@@ -604,8 +612,16 @@ export function createPluginContainer(
     if (hubRevived || unloading || !paseo) return;
     hubRevived = true;
     trackBackground(
-      notesCliPath(paseo).catch(() => null)
-        .then(cliPath => unloading ? undefined : reviveServingHub({ root: reportRoot(), ...(cliPath ? { cliPath } : {}) }))
+      listExportRecords({ root: reportRoot() })
+        .then(records => {
+          if (unloading || !records.some(record => record.status === "serving")) return undefined;
+          return Promise.all([
+            notesCliPath(paseo).catch(() => null),
+            loadColdExport({ paseo }),
+          ]).then(([cliPath, { reviveServingHub }]) =>
+            unloading ? undefined : reviveServingHub({ root: reportRoot(), ...(cliPath ? { cliPath } : {}) }),
+          );
+        })
         .catch(() => { hubRevived = false; }),
     );
   };

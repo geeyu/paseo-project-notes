@@ -27,20 +27,26 @@ import type { DashboardData } from "./sync";
 import type { ArchiveTab, NoteActions } from "./ui";
 import type { WorkbenchState } from "./workbench-state";
 
+export interface BoardUndoToastState {
+  id: number;
+  message: string;
+  undoLabel: string;
+}
+
+/**
+ * Cold domain & derived-from-data board context.
+ * High-frequency UI state (search, resize, section collapse, checkbox selection, busy flags, filtered lists)
+ * lives in `BoardUiStateContext` so keystrokes and transient toggles never invalidate cold consumers.
+ */
 export interface BoardDataContextValue {
   hostId: string;
   host: PluginSurfaceProps["host"];
   layout: PluginSurfaceProps["layout"];
   navigation: PluginSurfaceProps["navigation"];
   hasServices: boolean;
-  compact: boolean;
-  width: number;
   visible: boolean;
   board: UseQueryResult<DashboardData, Error>;
   taxonomyData: Taxonomy | undefined;
-  syncState: "live" | "syncing" | "stale" | "error" | null;
-  refreshing: boolean;
-  savingEditor: boolean;
   unavailable: readonly UnavailableBoard[];
   unavailableText: (entries: readonly UnavailableBoard[], nameOf: (projectId: string) => string) => string;
   errorText: (error: unknown) => string;
@@ -52,12 +58,10 @@ export interface BoardDataContextValue {
   activeFilter: SavedFilter | null;
   selectionPool: Pool | null;
   activePoolId: string | null;
-  wb: Pick<WorkbenchState, "view" | "poolId" | "needsOnly" | "workType" | "priority" | "boardLayout" | "boardFlatMode" | "treeIncludeInbox" | "filterBarOpen" | "search" | "includeTrash" | "kind">;
+  wb: Pick<WorkbenchState, "view" | "poolId" | "needsOnly" | "workType" | "priority" | "boardLayout" | "boardFlatMode" | "treeIncludeInbox" | "includeTrash" | "kind">;
   filters: NotesFilters;
   view: BoardView;
   designView: boolean;
-  boardView: boolean;
-  mobileBoard: boolean;
   showPool: boolean;
   isSpacesView: boolean;
   boardLayout: boolean;
@@ -65,10 +69,6 @@ export interface BoardDataContextValue {
   treeIncludeInbox: boolean;
   needsOnly: boolean;
   needsCount: number;
-  filterBarOpen: boolean;
-  search: string;
-  needle: string;
-  settledSearch: string;
   stats: { pool: Map<string, number>; all: number; doing: number; bugs: number };
   counts: Record<NoteKind, number>;
   workCounts: { tasks: number; inbox: number };
@@ -78,10 +78,6 @@ export interface BoardDataContextValue {
   activeTasks: readonly BoardItem[];
   trashedItems: readonly BoardItem[];
   trashCount: number;
-  visibleItems: readonly BoardItem[];
-  boardVisibleItems: readonly BoardItem[];
-  scoped: readonly BoardItem[];
-  byStatus: Record<TaskStatus, BoardItem[]>;
   workRollups: ReadonlyMap<string, WorkTreeRollup>;
   parentTitles: ReadonlyMap<string, string>;
   knownTags: readonly string[];
@@ -93,7 +89,6 @@ export interface BoardDataContextValue {
   designCountForFilter: number;
   activeDesignCountsByPool: ReadonlyMap<string, number>;
   designPoolName: (design: DesignLibraryEntryView) => string;
-  sharingDesignKey: string | null;
   spaceInbox: SpaceInboxSnapshot | null;
   spaceInboxQuery: UseQueryResult<SpaceInboxSnapshot | null, Error>;
   activeSpacesCount: number;
@@ -103,18 +98,6 @@ export interface BoardDataContextValue {
   promptCount: number;
   launches: LaunchLinks | undefined;
   quickList: readonly QuickEntry[];
-  quickBusy: boolean;
-  quickError: string | null;
-  operationError: string | null;
-  pendingKey: string | null;
-  busyKeys: ReadonlySet<string>;
-  bulkBusy: boolean;
-  purging: boolean;
-  startingSpace: boolean;
-  capturingInbox: boolean;
-  selectedIds: Set<string> | null;
-  selectedItems: BoardItem[];
-  closedSections: ReadonlySet<string>;
   createHere: string | null;
   focusInboxCaptureRef: MutableRefObject<(() => void) | null>;
   projectOf: (projectId: string) => BoardProject;
@@ -128,6 +111,54 @@ export interface BoardDataContextValue {
   quickNote: (entry: QuickEntry) => BoardItem | null | undefined;
   quickFor: (item: BoardItem) => { on: boolean; template: boolean; toggle: () => void } | undefined;
   filing: (item: BoardItem) => { poolName: string; pools: readonly Pool[]; onFiling: (nextPoolId: string | null) => void };
+}
+
+/** High-frequency UI state & search-filtered lists split out from `BoardDataContext`. */
+export interface BoardUiStateContextValue {
+  search: string;
+  needle: string;
+  settledSearch: string;
+  width: number;
+  compact: boolean;
+  boardView: boolean;
+  mobileBoard: boolean;
+  filterBarOpen: boolean;
+  closedSections: ReadonlySet<string>;
+  selectedIds: Set<string> | null;
+  selectedItems: BoardItem[];
+  hasSelection: boolean;
+  syncState: "live" | "syncing" | "stale" | "error" | null;
+  refreshing: boolean;
+  savingEditor: boolean;
+  quickBusy: boolean;
+  quickError: string | null;
+  operationError: string | null;
+  pendingKey: string | null;
+  busyKeys: ReadonlySet<string>;
+  bulkBusy: boolean;
+  purging: boolean;
+  startingSpace: boolean;
+  capturingInbox: boolean;
+  sharingDesignKey: string | null;
+  visibleItems: readonly BoardItem[];
+  boardVisibleItems: readonly BoardItem[];
+  scoped: readonly BoardItem[];
+  byStatus: Record<TaskStatus, BoardItem[]>;
+  undoToast: BoardUndoToastState | null;
+  undoBusy: boolean;
+}
+
+/** Minimal status slice subscribed by `BoardOverlays` so typing in search or collapsing sections causes 0 overlay re-renders. */
+export interface BoardOverlayStatusContextValue {
+  compact: boolean;
+  savingEditor: boolean;
+  operationError: string | null;
+  pendingKey: string | null;
+  busyKeys: ReadonlySet<string>;
+  purging: boolean;
+  quickBusy: boolean;
+  quickError: string | null;
+  hasSelection: boolean;
 }
 
 export interface BoardActionsContextValue {
@@ -195,6 +226,9 @@ export interface BoardActionsContextValue {
   openAuthorityDesign(item: BoardItem, target: ResolvedDesignAuthorityRef): void;
   promoteToDesign(item: BoardItem): void;
   shareDesignQuick(design: DesignLibraryEntryView): Promise<void>;
+  notifyDesignArchived(design: DesignLibraryEntryView): void;
+  executeUndoToast(): Promise<void>;
+  dismissUndoToast(): void;
   changeQuick(change: (entries: QuickEntry[]) => QuickEntry[] | null, done?: string): Promise<void>;
   setQuickError(error: string | null): void;
 }
@@ -252,28 +286,49 @@ export interface BoardOverlayContextValue {
 }
 
 export const BoardDataContext = createContext<BoardDataContextValue | null>(null);
+export const BoardUiStateContext = createContext<BoardUiStateContextValue | null>(null);
+export const BoardOverlayStatusContext = createContext<BoardOverlayStatusContextValue | null>(null);
 export const BoardActionsContext = createContext<BoardActionsContextValue | null>(null);
 export const BoardOverlayContext = createContext<BoardOverlayContextValue | null>(null);
 
 /**
  * Provides scoped board contexts:
- * - `BoardDataContext`: derived lists, counts, and lookup helpers
+ * - `BoardDataContext`: cold domain records, counts, and lookup helpers
+ * - `BoardUiStateContext`: hot UI state (search, resize, collapse, selection, busy flags, filtered lists)
+ * - `BoardOverlayStatusContext`: minimal status slice for `BoardOverlays` (immune to search/collapse churn)
  * - `BoardActionsContext`: referentially stable action dispatch proxy (never triggers consumer re-renders)
  * - `BoardOverlayContext`: two-slot modal state machine (`primary` + `sub`)
  */
 export function BoardProvider({
   data,
+  ui,
+  overlayStatus,
   actions,
   overlay,
   children,
 }: {
   data: BoardDataContextValue;
+  ui: BoardUiStateContextValue;
+  overlayStatus?: BoardOverlayStatusContextValue;
   actions: BoardActionsContextValue;
   overlay: BoardOverlayContextValue;
   children: ReactNode;
 }) {
   const actionsRef = useRef(actions);
   actionsRef.current = actions;
+
+  const derivedOverlayStatus = useMemo<BoardOverlayStatusContextValue>(() => ({
+    compact: ui.compact,
+    savingEditor: ui.savingEditor,
+    operationError: ui.operationError,
+    pendingKey: ui.pendingKey,
+    busyKeys: ui.busyKeys,
+    purging: ui.purging,
+    quickBusy: ui.quickBusy,
+    quickError: ui.quickError,
+    hasSelection: ui.hasSelection,
+  }), [ui.compact, ui.savingEditor, ui.operationError, ui.pendingKey, ui.busyKeys, ui.purging, ui.quickBusy, ui.quickError, ui.hasSelection]);
+  const resolvedOverlayStatus = overlayStatus ?? derivedOverlayStatus;
 
   const stableActions = useMemo<BoardActionsContextValue>(() => ({
     refresh: () => actionsRef.current.refresh(),
@@ -340,17 +395,24 @@ export function BoardProvider({
     openAuthorityDesign: (item, target) => actionsRef.current.openAuthorityDesign(item, target),
     promoteToDesign: item => actionsRef.current.promoteToDesign(item),
     shareDesignQuick: design => actionsRef.current.shareDesignQuick(design),
+    notifyDesignArchived: design => actionsRef.current.notifyDesignArchived(design),
+    executeUndoToast: () => actionsRef.current.executeUndoToast(),
+    dismissUndoToast: () => actionsRef.current.dismissUndoToast(),
     changeQuick: (change, done) => actionsRef.current.changeQuick(change, done),
     setQuickError: error => actionsRef.current.setQuickError(error),
   }), []);
 
   return (
     <BoardDataContext.Provider value={data}>
-      <BoardActionsContext.Provider value={stableActions}>
-        <BoardOverlayContext.Provider value={overlay}>
-          {children}
-        </BoardOverlayContext.Provider>
-      </BoardActionsContext.Provider>
+      <BoardUiStateContext.Provider value={ui}>
+        <BoardOverlayStatusContext.Provider value={resolvedOverlayStatus}>
+          <BoardActionsContext.Provider value={stableActions}>
+            <BoardOverlayContext.Provider value={overlay}>
+              {children}
+            </BoardOverlayContext.Provider>
+          </BoardActionsContext.Provider>
+        </BoardOverlayStatusContext.Provider>
+      </BoardUiStateContext.Provider>
     </BoardDataContext.Provider>
   );
 }
@@ -358,6 +420,18 @@ export function BoardProvider({
 export function useBoardData(): BoardDataContextValue {
   const ctx = useContext(BoardDataContext);
   if (!ctx) throw new Error("useBoardData must be used inside <BoardProvider>");
+  return ctx;
+}
+
+export function useBoardUiState(): BoardUiStateContextValue {
+  const ctx = useContext(BoardUiStateContext);
+  if (!ctx) throw new Error("useBoardUiState must be used inside <BoardProvider>");
+  return ctx;
+}
+
+export function useBoardOverlayStatus(): BoardOverlayStatusContextValue {
+  const ctx = useContext(BoardOverlayStatusContext);
+  if (!ctx) throw new Error("useBoardOverlayStatus must be used inside <BoardProvider>");
   return ctx;
 }
 

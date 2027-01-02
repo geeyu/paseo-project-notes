@@ -27,28 +27,19 @@ describe("DESIGN_TRANSITION_TABLE and transitionDesignState", () => {
       "START_REVISION",
       "DISCARD_REVISION",
       "COMMENTS_SENT",
-      "START_IMPLEMENTING",
-      "MARK_DELIVERED",
       "UNDO_RECONCILE",
       "MANUAL_OVERRIDE",
     ];
-    expect(events).toHaveLength(9);
+    expect(events).toHaveLength(7);
   });
 
-  it("allows every legal lifecycle transition and enforces baseline & actor guards", () => {
-    // Standard review & approval flow
+  it("allows every legal 3-state lifecycle transition and enforces baseline & actor guards", () => {
+    // Standard review, approval & revision-draft flow
     expect(transitionDesignState("drafting", "in_review", { actor: "agent" })).toEqual({ ok: true, next: "in_review" });
     expect(transitionDesignState("in_review", "drafting", { actor: "user" })).toEqual({ ok: true, next: "drafting" });
     expect(transitionDesignState("in_review", "approved", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "approved" });
     expect(transitionDesignState("drafting", "approved", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "approved" });
-
-    // Revision & delivery flow
-    expect(transitionDesignState("approved", "revising", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "revising" });
-    expect(transitionDesignState("revising", "approved", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "approved" });
-    expect(transitionDesignState("approved", "implementing", { actor: "reconciler", hasBaseline: true })).toEqual({ ok: true, next: "implementing" });
-    expect(transitionDesignState("implementing", "delivered", { actor: "reconciler" })).toEqual({ ok: true, next: "delivered" });
-    expect(transitionDesignState("delivered", "revising", { actor: "user", hasBaseline: false })).toEqual({ ok: true, next: "revising" });
-    expect(transitionDesignState("delivered", "approved", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "approved" });
+    expect(transitionDesignState("approved", "drafting", { actor: "user", hasBaseline: true })).toEqual({ ok: true, next: "drafting" });
 
     // Idempotent self-transition
     for (const state of DESIGN_LIFECYCLE_STATES) {
@@ -67,21 +58,23 @@ describe("DESIGN_TRANSITION_TABLE and transitionDesignState", () => {
     expect(transitionDesignState("in_review", "approved", { actor: "reconciler", hasBaseline: true })).toMatchObject({ ok: false });
 
     // Illegal non-forced transitions
-    expect(transitionDesignState("drafting", "revising", { actor: "user" })).toMatchObject({ ok: false });
-    expect(transitionDesignState("in_review", "revising", { actor: "user" })).toMatchObject({ ok: false });
     expect(transitionDesignState("approved", "in_review", { actor: "agent", hasBaseline: true })).toMatchObject({ ok: false });
-    expect(transitionDesignState("approved", "revising", { actor: "user", hasBaseline: false })).toMatchObject({ ok: false });
-    expect(transitionDesignState("delivered", "implementing", { actor: "reconciler" })).toMatchObject({ ok: false });
-    expect(canTransitionDesign("revising", "drafting", { actor: "user" })).toBe(false);
+    expect(transitionDesignState("approved", "drafting", { actor: "user", hasBaseline: false })).toMatchObject({ ok: false });
+    expect(canTransitionDesign("approved", "in_review", { actor: "user" })).toBe(false);
 
-    // Reconciler may never jump to drafting/in_review/revising
-    for (const forbidden of ["drafting", "in_review", "revising", "approved"] as DesignLifecycleState[]) {
-      const from: DesignLifecycleState = forbidden === "delivered" ? "approved" : "implementing";
-      expect(transitionDesignState(from, forbidden, { actor: "reconciler", hasBaseline: true })).toMatchObject({ ok: false });
+    // Reconciler may never mutate design lifecycle state across the 3-state model
+    for (const [from, to] of [
+      ["drafting", "in_review"],
+      ["in_review", "drafting"],
+      ["in_review", "approved"],
+      ["approved", "drafting"],
+      ["approved", "in_review"],
+    ] as Array<[DesignLifecycleState, DesignLifecycleState]>) {
+      expect(transitionDesignState(from, to, { actor: "reconciler", hasBaseline: true })).toMatchObject({ ok: false });
     }
 
-    // Human manual override (`force: true`) can roll back any non-approved state
-    expect(transitionDesignState("delivered", "drafting", { actor: "user", force: true })).toEqual({ ok: true, next: "drafting" });
+    // Human manual override (`force: true`) can roll back to any non-approved state
+    expect(transitionDesignState("approved", "drafting", { actor: "user", force: true })).toEqual({ ok: true, next: "drafting" });
     expect(transitionDesignState("approved", "in_review", { actor: "user", force: true })).toEqual({ ok: true, next: "in_review" });
   });
 });

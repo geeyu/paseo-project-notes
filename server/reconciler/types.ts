@@ -67,7 +67,6 @@ export const llmDecisionUpdateSchema = z.object({
 });
 export const llmDesignUpdateSchema = z.object({
   designId: z.string().min(1).max(260),
-  targetState: z.enum(["implementing"]).nullable().optional(),
   reason: z.string().min(1).max(400),
   evidenceQuote: z.string().max(300).optional(),
   decisionUpdates: z.array(llmDecisionUpdateSchema).max(20).optional(),

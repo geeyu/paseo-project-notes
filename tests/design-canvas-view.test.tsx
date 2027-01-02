@@ -68,6 +68,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 
 const { DesignCanvasView, DesignCanvasDesktopView, DesignCanvasMobileView } = await import("../client/design-canvas-view-impl");
 const { DesignCanvasView: LazyDesignCanvasView, designChunkVariant, disposeDesignCanvasViewSlots } = await import("../client/design-canvas-view");
+const { CANVAS_SHARED_CHUNK } = await import("../shared/generated/canvas-shared-chunk-manifest");
 const { DESIGN_DESKTOP_CHUNK } = await import("../shared/generated/design-desktop-chunk-manifest");
 const { DESIGN_MOBILE_CHUNK } = await import("../shared/generated/design-mobile-chunk-manifest");
 const canvasMock = await import("../client/canvas/canvas");
@@ -480,12 +481,15 @@ describe("DesignCanvasView implementation handoff", () => {
     await renderTracked(createElement(QueryClientProvider, { client },
       createElement(LazyDesignCanvasView, { theme, entry, compact: true, rpc: fakeChunkRpc as never } as never)));
 
-    // 1-RTT parallel fetch issues part 0..parts-1 concurrently for each chunk.
+    // 1-RTT parallel fetch issues part 0..parts-1 concurrently for canvas-shared (once) + desktop + mobile.
     const partZeroRequests = requested.filter((_, idx) => (fakeChunkRpc.mock.calls[idx]?.[1] as { part: number }).part === 0);
     expect(partZeroRequests).toEqual([
+      { name: CANVAS_SHARED_CHUNK.name, hash: CANVAS_SHARED_CHUNK.hash },
       { name: DESIGN_DESKTOP_CHUNK.name, hash: DESIGN_DESKTOP_CHUNK.hash },
       { name: DESIGN_MOBILE_CHUNK.name, hash: DESIGN_MOBILE_CHUNK.hash },
     ]);
-    expect(requested.length).toBe((DESIGN_DESKTOP_CHUNK.parts ?? 1) + (DESIGN_MOBILE_CHUNK.parts ?? 1));
+    expect(requested.length).toBe(
+      (CANVAS_SHARED_CHUNK.parts ?? 1) + (DESIGN_DESKTOP_CHUNK.parts ?? 1) + (DESIGN_MOBILE_CHUNK.parts ?? 1),
+    );
   });
 });

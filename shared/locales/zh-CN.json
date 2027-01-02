@@ -288,6 +288,9 @@
     "invalidProject": "请选择一个有效的所属项目。",
     "saved": "已保存",
     "trashed": "已移入回收站",
+    "undoAction": "撤回",
+    "designArchivedToast": "设计稿已归档",
+    "designUnarchivedToast": "已取消归档",
     "searchTrash": "搜索回收站",
     "backToNotes": "返回看板",
     "trash": "回收站",
@@ -812,7 +815,6 @@
     "baselineEmpty": "正式版 {{version}} 为空：{{design}}",
     "unsafeSnapshotFile": "快照文件路径不安全：{{file}}",
     "designNotFound": "设计不存在：{{design}}",
-    "manualDeliveredSummary": "手动标记已落地",
     "manualStateReason": "手动切换状态为 {{state}}",
     "titleRequired": "设计稿名称不能为空",
     "manifestUnparseable": "design.json 无法解析：{{design}}",
@@ -855,7 +857,6 @@
     "workflowStartRevisionInvalidState": "只能从 approved/implementing/delivered 发起修订，当前为 {{state}}",
     "workflowStartRevisionReason": "发起新修订",
     "workflowDiscardInvalidState": "当前状态 {{state}} 没有可放弃的修订",
-    "workflowNoBaselineToRestore": "没有可还原的正式版",
     "workflowDecisionNotFound": "没有决策 {{id}}",
     "workflowDecisionResolvedByUser": "决策 {{id}} 已由用户拍板，不能覆盖",
     "workflowAutoConvergedOnDelivery": "已随实现落地自动收敛",
@@ -904,14 +905,8 @@
     "gateReportTitleFailed": "设计体检报告（{{count}} 错误）"
   },
   "reconciler": {
-    "convergeDeliveredReason": "设计稿已落地，收敛残留待拍板决策",
-    "convergeApprovedReason": "设计稿已确认定稿，按推荐/默认口径收敛残留待拍板决策",
-    "convergeResolutionAdoptedRecommended": "{{reason}}：采纳推荐项「{{label}}」",
-    "linkedTaskDoingReason": "关联任务「{{title}}」正在施工中",
-    "allDesignsDeliveredReason": "关联设计稿已全部验收交付，自动收口任务状态",
     "workspaceChangesToDoing": "当前会话已有代码改动（{{count}} 个文件），自动推进为进行中",
     "workspaceChangesWithCommitToDoing": "当前会话已有代码改动（{{count}} 个文件 / 新提交），自动推进为进行中",
-    "workspaceCodingImplementing": "关联会话已开始编码（{{count}} 个文件变更）",
     "manualTaskCreatedReason": "根据当前会话的讨论与改动自动登记任务",
     "blockedDoneNoCodeChange": "未见客观代码变更（无新提交且无代码改动），已拦截自动完成并保持进行中",
     "blockedDoneExecFailed": "最近执行或验证工具调用失败，已拦截自动完成并保持进行中",
@@ -1353,7 +1348,9 @@
     "taskCreatedBindFailed": "任务已创建，但绑定当前会话失败，可稍后手动绑定",
     "taskLaunchedNewSpace": "已创建任务并启动新会话",
     "tasksTreeTitle": "任务树",
-    "undoTransition": "撤回流转"
+    "undoTransition": "撤回流转",
+    "unbindFromSpace": "解绑当前会话",
+    "unboundTaskToast": "已从当前会话解绑"
   },
   "projectAction": {
     "appliedAutoCreate": "已自动新建并归入项目「{{name}}」",

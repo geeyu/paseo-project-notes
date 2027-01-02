@@ -85,22 +85,34 @@ function normalizeDoctorPoolId(raw: string | null | undefined): string | null {
   return trimmed && trimmed !== INBOX_PROJECT_ID ? trimmed : null;
 }
 
-function validateDiskWorkflowFile(designsRoot: string, key: string, slug: string): string | null {
+const LEGACY_WORKFLOW_STATES = new Set(["implementing", "delivered", "revising"]);
+const RETIRED_DESIGN_RECORD_COLUMNS = ["pool_id", "note_id", "workflow_state"] as const;
+
+function inspectDiskWorkflowFile(
+  designsRoot: string,
+  key: string,
+  slug: string,
+): { error: string | null; legacyState: string | null } {
   const wfFile = path.join(designsRoot, key, slug, "workflow.json");
-  if (!existsSync(wfFile)) return null;
+  if (!existsSync(wfFile)) return { error: null, legacyState: null };
   let parsedJson: unknown;
   try {
     parsedJson = JSON.parse(readFileSync(wfFile, "utf8"));
   } catch (error) {
-    return `invalid JSON (${error instanceof Error ? error.message : String(error)})`;
+    return { error: `invalid JSON (${error instanceof Error ? error.message : String(error)})`, legacyState: null };
   }
+  const rawState =
+    parsedJson && typeof parsedJson === "object" && !Array.isArray(parsedJson)
+      ? (parsedJson as { state?: unknown }).state
+      : undefined;
+  const legacyState = typeof rawState === "string" && LEGACY_WORKFLOW_STATES.has(rawState) ? rawState : null;
   const checked = designWorkflowFileSchema.safeParse(parsedJson);
   if (!checked.success) {
     const issue = checked.error.issues[0];
     const where = issue?.path?.length ? `${issue.path.join(".")}: ` : "";
-    return `invalid schema (${where}${issue?.message ?? "validation failed"})`;
+    return { error: `invalid schema (${where}${issue?.message ?? "validation failed"})`, legacyState };
   }
-  return null;
+  return { error: null, legacyState };
 }
 
 /**
@@ -248,6 +260,7 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
   }
   const orphanDiskDesigns: string[] = [];
   const invalidWorkflows: string[] = [];
+  const legacyWorkflowStates: string[] = [];
   for (const ref of diskDesigns) {
     if (ref.startsWith("reports/")) continue;
     if (!indexedDesignRefs.has(ref)) {
@@ -255,13 +268,32 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
     }
     const [key, slug] = ref.split("/");
     if (key && slug) {
-      const workflowErr = validateDiskWorkflowFile(designsRoot, key, slug);
-      if (workflowErr) {
-        invalidWorkflows.push(`${ref}: ${workflowErr}`);
+      const inspected = inspectDiskWorkflowFile(designsRoot, key, slug);
+      if (inspected.error) {
+        invalidWorkflows.push(`${ref}: ${inspected.error}`);
+      }
+      if (inspected.legacyState) {
+        legacyWorkflowStates.push(`${ref}: legacy state "${inspected.legacyState}"`);
       }
     }
   }
   const designDrift = [...ghostDesignRecords, ...orphanDiskDesigns];
+
+  const retiredDesignRecordIssues: string[] = [];
+  if (tables.has("design_records")) {
+    const designCols = new Set(
+      (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map((r) => r.name),
+    );
+    for (const col of RETIRED_DESIGN_RECORD_COLUMNS) {
+      if (designCols.has(col)) retiredDesignRecordIssues.push(`retired column: design_records.${col}`);
+    }
+    const hasRetiredPoolIdx = Boolean(
+      db
+        .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_design_records_pool' LIMIT 1")
+        .get(),
+    );
+    if (hasRetiredPoolIdx) retiredDesignRecordIssues.push("retired index: idx_design_records_pool");
+  }
 
   // AC-D1/G2: entity_links dangling task/design/project edges & design_project SSOT pool validity
   const links = tables.has("entity_links")
@@ -390,6 +422,22 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
       status: zombieTables.length > 0 ? "warn" : "pass",
       count: zombieTables.length,
       details: zombieTables.map((n) => `legacy table: ${n}`),
+    },
+    {
+      id: "design-records-schema-clean",
+      criterion: "AC-E1",
+      title: "design_records table free of retired columns and dead indexes",
+      status: retiredDesignRecordIssues.length > 0 ? "fail" : "pass",
+      count: retiredDesignRecordIssues.length,
+      details: retiredDesignRecordIssues,
+    },
+    {
+      id: "design-legacy-workflow-states",
+      criterion: "AC-G1",
+      title: "Design workflow.json files converged on 3 canonical states",
+      status: legacyWorkflowStates.length > 0 ? "warn" : "pass",
+      count: legacyWorkflowStates.length,
+      details: legacyWorkflowStates.slice(0, 20),
     },
   ];
 

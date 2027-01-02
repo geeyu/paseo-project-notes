@@ -11,7 +11,9 @@ import type { WorkTreeRollup } from "../shared/tree";
 import { workTypeOf } from "../shared/organize";
 import { Button, IconButton, NO_WRAP_LABEL, ProjectMark, StatusDot, Tabs, cardElevation, clampedPillLabel, control, fontSize, hairline, hoverable, hue, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Hue, type Tone } from "./kit";
 import { isWeb, webHoverProps } from "./platform/capabilities";
-import { LaunchChipView, useVisibleLaunchChip, type LaunchLinks } from "./launch-ui";
+import { LaunchChipView, useVisibleLaunchChip, type LaunchLinks } from "./launch-chip";
+import { ArchiveTabs, itemKey, type ArchiveTab } from "./archive-tabs";
+import { NeedsYouStrip } from "./needs-you-strip";
 import { DesignLine } from "./design";
 import { NO_REPO_ID, type DesignStatus } from "../shared/launch";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./primitives/form-fields";
@@ -20,7 +22,7 @@ import { StatusGlyph, StatusSegmented } from "./primitives/task-status";
 import { excerpt } from "./primitives/text-format";
 import { PAGE_PILL_TONES, pagePillState, type NotesFilters, type PagePillState } from "./store";
 
-export { FieldLabel, FormField, MARK_HUES, StatusGlyph, StatusSegmented, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, excerpt };
+export { ArchiveTabs, FieldLabel, FormField, MARK_HUES, NeedsYouStrip, StatusGlyph, StatusSegmented, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES, excerpt, itemKey, type ArchiveTab };
 export const KIND_LABELS: Record<NoteKind, string> = { get task() { return t("ui.task"); }, get prompt() { return t("ui.prompt"); }, get idea() { return t("ui.idea"); } };
 export const KIND_ICONS: Record<NoteKind, string> = { task: "CheckSquare", prompt: "Terminal", idea: "Lightbulb" };
 /** Fixed category colors: the same in tabs, the editor, list marks and empty states. */
@@ -40,7 +42,6 @@ export const ALL_PROJECT_ID = "__all_projects__";
 export function statusColor(theme: PluginTheme, status: TaskStatus) { return toneColor(theme, STATUS_TONES[status], "mark"); }
 /** Colored text for a status label; 待办 / 收集箱 keep the regular text color. */
 export function statusText(theme: PluginTheme, status: TaskStatus) { return status === "todo" || status === "inbox" ? theme.colors.foreground : toneColor(theme, STATUS_TONES[status]); }
-export const itemKey = (item: Pick<BoardItem, "projectId" | "id">) => `${item.projectId}:${item.id}`;
 
 export { readableBody } from "./readable-body";
 
@@ -425,20 +426,6 @@ export function PagePill({ theme, stage, status, queuedPosition }: { theme: Plug
 }
 
 
-export type ArchiveTab = "done" | "trash" | "log";
-
-/** 已完成 / 回收站 / Space 归档记录 tabs of the archive view. */
-export function ArchiveTabs({ theme, value, onChange, counts }: { theme: PluginTheme; value: ArchiveTab; onChange: (value: ArchiveTab) => void; counts?: Partial<Record<ArchiveTab, number>> }) {
-  const options: Array<{ value: ArchiveTab; label: string; count?: number }> = [
-    { value: "done", label: t("archive.tabDone"), count: counts?.done },
-    { value: "trash", label: t("archive.tabTrash"), count: counts?.trash },
-    ...(counts?.log ? [{ value: "log" as const, label: t("archive.tabLog"), count: counts.log }] : []),
-  ];
-  return <View testID="archive-tabs">
-    <Tabs theme={theme} value={value} onChange={onChange} options={options} />
-  </View>;
-}
-
 interface ActiveFilter { key: string; label: string; clear: Partial<NotesFilters> }
 
 export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workType" | "priority">, pools: readonly { id: string; name: string }[]): ActiveFilter[] {
@@ -453,106 +440,4 @@ export function activeFilterList(filters: Pick<NotesFilters, "poolId" | "workTyp
   if (filters.workType !== null && filters.workType !== "all") list.push({ key: "workType", label: t("filters.chipLabel", { name: t("filters.groupWorkType"), value: WORK_TYPE_LABELS[filters.workType] }), clear: { workType: null } });
   if (filters.priority === "high") list.push({ key: "priority", label: t("filters.chipLabel", { name: t("filters.groupPriority"), value: t("ui.priority") }), clear: { priority: null } });
   return list;
-}
-
-/** Zero-noise top blocker strip: strictly single horizontal row, renders ONLY when real blockers exist, with 1-tap dismiss. */
-export function NeedsYouStrip({ theme, items, compact = false, onJump, onDismiss, onClearAll }: {
-  theme: PluginTheme;
-  items: readonly NeedsYouItem[];
-  compact?: boolean;
-  onJump: (entry: NeedsYouItem) => void;
-  onDismiss?: (entry: NeedsYouItem) => void;
-  onClearAll?: () => void;
-}) {
-  if (!items.length) return null;
-  const { colors } = theme;
-  const dismissibleCount = items.filter(entry => Boolean(entry.designKey && entry.designSlug)).length;
-  const kindMeta = (kind: NeedsYouItem["kind"]): { icon: string; tone: Tone } => {
-    switch (kind) {
-      case "error": return { icon: "CircleAlert", tone: "danger" };
-      case "permission": return { icon: "ShieldAlert", tone: "warning" };
-      case "decision": return { icon: "HelpCircle", tone: "warning" };
-      case "design_review": return { icon: "Palette", tone: "warning" };
-      case "dev_sync": return { icon: "RefreshCw", tone: "info" };
-    }
-  };
-  const renderChip = (entry: NeedsYouItem) => {
-    const meta = kindMeta(entry.kind);
-    const canDismiss = Boolean(onDismiss && entry.designKey && entry.designSlug);
-    const isDesignBlocker = entry.kind === "decision" || entry.kind === "design_review" || entry.kind === "dev_sync";
-    const displayTitle = isDesignBlocker
-      ? sanitizeDesignLabel({ title: entry.title, slug: entry.designSlug, key: entry.designKey }, t("boot.designLabel"))
-      : sanitizeDisplayTitle(entry.title) ?? sanitizeDisplayTitle(entry.subtitle) ?? t("boot.unnamedAgent");
-    const pillHeight = compact ? control.compactSm : control.sm;
-    const titleCap = compact ? 180 : 280;
-    return <View key={entry.id} style={{
-      flexDirection: "row", alignItems: "center",
-      minHeight: pillHeight, borderRadius: radius.full,
-      borderWidth: hairline, borderColor: toneColor(theme, meta.tone, "line"),
-      backgroundColor: colors.surface0, maxWidth: compact ? 280 : 380, flexShrink: 0, overflow: "hidden",
-    }}>
-      <Pressable testID={`needs-you-item-${entry.id}`} accessibilityRole="button"
-        accessibilityLabel={`${displayTitle} - ${t("cockpit.needsYouJump")}`}
-        hitSlop={compact ? { top: 6, bottom: 6, left: 2, right: 2 } : undefined}
-        onPress={() => onJump(entry)}
-        style={state => ({
-          flexDirection: "row", alignItems: "center", gap: 6, flexShrink: 0,
-          minHeight: pillHeight, paddingVertical: 4, paddingLeft: compact ? 10 : 9, paddingRight: canDismiss ? 6 : (compact ? 10 : 9),
-          backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
-        })}>
-        <Icon name={meta.icon} size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />
-        <Text numberOfLines={isWeb() ? undefined : 1} style={{ ...clampedPillLabel(titleCap), color: colors.foreground, fontSize: fontSize.meta, lineHeight: 16, fontWeight: "500" }}>{displayTitle}</Text>
-        <View style={{ flexDirection: "row", alignItems: "center", gap: 2, flexShrink: 0 }}>
-          <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, meta.tone, "text"), fontSize: fontSize.meta, lineHeight: 16, fontWeight: "600" }}>{t("cockpit.needsYouJump")}</Text>
-          <Icon name="ArrowUpRight" size={iconSize.sm} color={toneColor(theme, meta.tone, "mark")} />
-        </View>
-      </Pressable>
-      {canDismiss ? <Pressable testID={`needs-you-dismiss-${entry.id}`} accessibilityRole="button"
-        accessibilityLabel={`${t("cockpit.needsYouDismiss")}: ${displayTitle}`}
-        hitSlop={{ top: 8, bottom: 8, left: 4, right: 6 }}
-        onPress={() => onDismiss?.(entry)}
-        style={state => ({
-          flexShrink: 0, minHeight: pillHeight, paddingHorizontal: 7, alignItems: "center", justifyContent: "center",
-          borderLeftWidth: hairline, borderLeftColor: toneColor(theme, meta.tone, "line"),
-          backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : "transparent",
-        })}>
-        <Icon name="X" size={iconSize.sm} color={colors.foregroundMuted} />
-      </Pressable> : null}
-    </View>;
-  };
-  const header = <View style={{ flexDirection: "row", alignItems: "center", gap: 5, flexShrink: 0 }}>
-    <Icon name="AlertTriangle" size={iconSize.sm} color={toneColor(theme, "warning", "mark")} />
-    <Text style={{ ...NO_WRAP_LABEL, color: toneColor(theme, "warning", "text"), fontSize: fontSize.meta, fontWeight: "600" }}>
-      {t("cockpit.needsYouTitle", { count: items.length })}
-    </Text>
-    {onClearAll && dismissibleCount >= 2 ? <Pressable testID="needs-you-clear-all" accessibilityRole="button"
-      accessibilityLabel={t("cockpit.needsYouClearAll")}
-      hitSlop={{ top: 8, bottom: 8, left: 4, right: 4 }}
-      onPress={onClearAll}
-      style={state => ({
-        flexShrink: 0, minHeight: compact ? control.sm : 22, paddingHorizontal: 8, borderRadius: radius.full, justifyContent: "center",
-        borderWidth: hairline, borderColor: toneColor(theme, "warning", "line"),
-        backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface2 : colors.surface0,
-      })}>
-      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
-        {t("cockpit.needsYouClearAll")}
-      </Text>
-    </Pressable> : null}
-  </View>;
-
-  return <View testID="needs-you-strip" style={{ flexGrow: 0, flexShrink: 0, borderBottomWidth: hairline, borderBottomColor: toneColor(theme, "warning", "line"), backgroundColor: toneColor(theme, "warning", "soft") }}>
-    {compact ? (
-      <ScrollView horizontal showsHorizontalScrollIndicator={false} keyboardShouldPersistTaps="handled" nestedScrollEnabled
-        style={{ flexGrow: 0, flexShrink: 0 }}
-        contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs + 2, paddingHorizontal: space.md, paddingVertical: space.xs }}>
-        {header}
-        {items.map(renderChip)}
-      </ScrollView>
-    ) : (
-      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.sm, paddingHorizontal: space.md, paddingVertical: 6 }}>
-        {header}
-        {items.map(renderChip)}
-      </View>
-    )}
-  </View>;
 }

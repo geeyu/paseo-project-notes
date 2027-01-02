@@ -13,17 +13,18 @@ import * as ts from "typescript";
 import { describe, expect, it, vi } from "vitest";
 import * as zod from "zod";
 // @ts-expect-error - plain ESM build script, no type declarations.
-import { CANVAS_DYNAMIC_LOCALE_PREFIXES, HOST_EXTERNALS, SERVER_ONLY_LOCALE_NAMESPACES, buildIframeRuntimeManifest, collectCanvasLocaleUsage, collectChunkLocaleUsage, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
+import { CANVAS_DYNAMIC_LOCALE_PREFIXES, CANVAS_SHARED_CONSUMERS, HOST_EXTERNALS, PN_CANVAS_SHARED_MANIFEST, PN_CORE_MANIFEST, SERVER_ONLY_LOCALE_NAMESPACES, buildIframeRuntimeManifest, collectCanvasLocaleUsage, collectChunkLocaleUsage, createPnCoreExternalPlugin, pruneCanvasLocaleCatalogForChunk, pruneLocaleCatalogForChunk, renderChunk, root } from "../scripts/build-client-chunks.mjs";
 import { BOOT_RESOURCES } from "../client/boot-translations";
 import { followFullText, FULL_RESOURCES } from "../client/full-translations";
 import canvasEn from "../client/canvas/locales/en.json";
 import canvasZh from "../client/canvas/locales/zh-CN.json";
-import { lookup, mergeCatalogs, readyText, refreshText, type Catalog, type TextSource } from "../shared/i18n";
+import { bindTranslator, clearTranslatorLayers, createTranslator, followText, lookup, mergeCatalogs, readyText, refreshText, registerTranslatorLayer, t as sharedI18nT, translator as sharedI18nTranslator, type Catalog, type TextSource } from "../shared/i18n";
 import { PREVIEW_SOURCE } from "../client/canvas/generated/preview-source";
 import { RUNTIME_SOURCE } from "../client/canvas/generated/runtime-source";
 import { buildPreviewSrcdoc, previewHtml } from "../client/canvas/preview";
 import { buildSrcdoc } from "../client/canvas/runtime";
 import { disposeCanvasChunkCache } from "../client/canvas/load-canvas-chunk";
+import { disposeDesktopModesChunkCache } from "../client/canvas/load-desktop-modes-chunk";
 import {
   disposeIframeRuntimeCache,
   ensureIframeRuntime,
@@ -35,15 +36,20 @@ import {
 } from "../client/canvas/runtime-loader";
 import { disposeRuntimeSlots, getRuntimeSlots, peekRuntimeSlots } from "../client/runtime-slots";
 import { createWorkbenchStore } from "../client/workbench-state";
+import { BOARD_TOOLS_CHUNK } from "../shared/generated/board-tools-chunk-manifest";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
+import { CANVAS_SHARED_CHUNK } from "../shared/generated/canvas-shared-chunk-manifest";
 import { COCKPIT_CHUNK } from "../shared/generated/cockpit-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
+import { DESIGN_DESKTOP_MODES_CHUNK } from "../shared/generated/design-desktop-modes-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
+import { GALLERY_CHUNK } from "../shared/generated/gallery-chunk-manifest";
 import { IFRAME_DESKTOP_CHUNK } from "../shared/generated/iframe-desktop-chunk-manifest";
 import { IFRAME_PREVIEW_CHUNK } from "../shared/generated/iframe-preview-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
+import { SPACES_CHUNK } from "../shared/generated/spaces-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
 import { getClientChunk } from "../shared/ui-chunk";
 import { CLIENT_CHUNK_REPLY_BYTES, createClientChunkHandler, splitReply } from "../server/client-chunks";
@@ -59,9 +65,14 @@ import kitZh from "../shared/locales/kit/zh-CN.json";
  */
 const manifests: Record<string, { name: string; hash: string; api: number; bytes: number; parts?: number }> = {
   ui: UI_CHUNK,
+  gallery: GALLERY_CHUNK,
+  spaces: SPACES_CHUNK,
+  "board-tools": BOARD_TOOLS_CHUNK,
   cockpit: COCKPIT_CHUNK,
   dialogs: DIALOGS_CHUNK,
+  "canvas-shared": CANVAS_SHARED_CHUNK,
   "design-desktop": DESIGN_DESKTOP_CHUNK,
+  "design-desktop-modes": DESIGN_DESKTOP_MODES_CHUNK,
   "design-mobile": DESIGN_MOBILE_CHUNK,
   prompt: PROMPT_CHUNK,
   quick: QUICK_CHUNK,
@@ -73,16 +84,21 @@ const iframeRuntimeChunks = [
   { name: "iframe-desktop", entry: "client/canvas/iframe-runtime/desktop.ts", exportName: "RUNTIME_SOURCE", committed: RUNTIME_SOURCE, manifest: IFRAME_DESKTOP_CHUNK },
   { name: "iframe-preview", entry: "client/canvas/iframe-runtime/mobile.ts", exportName: "PREVIEW_SOURCE", committed: PREVIEW_SOURCE, manifest: IFRAME_PREVIEW_CHUNK },
 ] as const;
-/** Per-chunk byte budgets (~12-18% headroom above measured sizes; tight enough to catch any regression in mangle, marked/fuse isolation, runtime dedup, or locale pruning). */
+/** Per-chunk byte budgets enforcing v0.25 Pillar A hard gates (ui <= 280 KB, design-desktop <= 280 KB, design-mobile <= 240 KB). */
 const CHUNK_BYTE_BUDGETS: Record<string, number> = {
-  ui: 700_000,
-  cockpit: 230_000,
-  dialogs: 315_000,
-  "design-desktop": 400_000,
-  "design-mobile": 300_000,
-  canvas: 125_000,
-  prompt: 118_000,
-  quick: 16_000,
+  ui: 280_000,
+  gallery: 135_000,
+  spaces: 60_000,
+  "board-tools": 115_000,
+  cockpit: 110_000,
+  dialogs: 300_000,
+  "canvas-shared": 175_000,
+  "design-desktop": 280_000,
+  "design-desktop-modes": 115_000,
+  "design-mobile": 240_000,
+  canvas: 120_000,
+  prompt: 85_000,
+  quick: 10_000,
   "iframe-desktop": 55_000,
   "iframe-preview": 50_000,
 };
@@ -104,7 +120,15 @@ function hasAsyncKeyword(source: string): boolean {
   return found;
 }
 
-async function bundleInputs(entry: string): Promise<string[]> {
+async function bundleInputs(entry: string, chunkName?: string): Promise<string[]> {
+  const plugins = entry === "index.client.tsx" || entry.startsWith("shared/")
+    ? []
+    : [
+        createPnCoreExternalPlugin(root, PN_CORE_MANIFEST),
+        ...(chunkName && (CANVAS_SHARED_CONSUMERS as Set<string>).has(chunkName)
+          ? [createPnCoreExternalPlugin(root, PN_CANVAS_SHARED_MANIFEST)]
+          : []),
+      ];
   const result = await build({
     absWorkingDir: root,
     entryPoints: [entry],
@@ -118,10 +142,78 @@ async function bundleInputs(entry: string): Promise<string[]> {
     jsx: "automatic",
     charset: "utf8",
     external: HOST_EXTERNALS,
+    plugins,
     metafile: true,
     logLevel: "silent",
   });
   return Object.keys(result.metafile.inputs);
+}
+
+const VIRTUAL_MODULE_FALLBACK = new Proxy(
+  {
+    __esModule: true,
+    t: (k: string) => k,
+    addDefaults: () => undefined,
+    followText: () => () => undefined,
+    bindTranslator: () => undefined,
+    registerTranslatorLayer: () => () => undefined,
+    clearTranslatorLayers: () => undefined,
+    setTextSource: () => undefined,
+    currentLanguage: () => "zh-CN",
+    onTextChange: () => () => undefined,
+    createTranslator: () => ({ language: "zh-CN", hash: "stub", t: (k: string) => k, has: () => true }),
+    createSdkTranslator: () => ({ language: "zh-CN", hash: "stub", t: (k: string) => k, has: () => true }),
+    currentTextSource: () => ({ ready: () => Promise.resolve(), translator: () => ({ language: "zh-CN", hash: "stub", t: (k: string) => k }), subscribe: () => () => undefined }),
+    getRuntimeSlots: () => ({ sharedModules: new Map(), desktopModesChunkSlot: { loaded: null, pending: null, textHash: null, generation: 0 }, canvasChunkSlot: { loaded: null, pending: null, textHash: null, generation: 0 } }),
+    peekRuntimeSlots: () => null,
+    registerRuntimeCleanup: () => () => undefined,
+    runRuntimeCleanups: () => undefined,
+    KEY_SCOPE_PRIORITY: { BASE: 0, PANEL: 10, DRAWER: 20, MODAL: 30, PRESENT: 40, POPOVER: 50, CONFIRM: 60 },
+    Z_INDEX: { STICKY: 10, DRAWER: 40, MODAL: 50, PRESENT: 60, POPOVER: 65, CONFIRM: 70, TOAST: 80 },
+    radius: { xs: 4, sm: 6, md: 8, lg: 12, xl: 16, full: 999 },
+    space: { xxs: 2, xs: 4, sm: 8, md: 12, lg: 16, xl: 20, xxl: 28 },
+    fontSize: { meta: 11, small: 13, body: 14, heading: 16, title: 18 },
+    iconSize: { xs: 12, sm: 14, md: 16, lg: 18 },
+    control: { sm: 28, md: 34, lg: 40, compactSm: 32, compactMd: 38, compactLg: 44 },
+    hairline: 1,
+    NO_WRAP_LABEL: {},
+    WEB_SCROLL_Y: {},
+    canvasTouch: { through: {}, ignore: {} },
+    defaultShareHostConfig: { mode: "lan" },
+    isWeb: () => true,
+    isIos: () => false,
+    hasWebDocument: () => false,
+    hasWebWindow: () => false,
+  } as Record<string, unknown>,
+  {
+    get(target, prop) {
+      if (typeof prop === "symbol") return undefined;
+      if (prop in target) return target[prop];
+      return () => undefined;
+    },
+  },
+);
+
+const REAL_SHARED_VIRTUAL_MODULES: Record<string, Record<string, unknown>> = {};
+for (const manifest of [PN_CORE_MANIFEST, PN_CANVAS_SHARED_MANIFEST] as Array<Record<string, string>>) {
+  for (const [virtualId, relPath] of Object.entries(manifest)) {
+    if (!relPath.startsWith("shared/")) continue;
+    const imported = (await import(/* @vite-ignore */ `../${relPath}`)) as Record<string, unknown>;
+    REAL_SHARED_VIRTUAL_MODULES[virtualId] = { __esModule: true, ...imported };
+  }
+}
+
+function resolveVirtualModule(name: string): unknown | undefined {
+  if (name in REAL_SHARED_VIRTUAL_MODULES) {
+    return REAL_SHARED_VIRTUAL_MODULES[name];
+  }
+  if (name.startsWith("@pn/core/") && name in (PN_CORE_MANIFEST as Record<string, string>)) {
+    return VIRTUAL_MODULE_FALLBACK;
+  }
+  if (name.startsWith("@pn/canvas-shared/") && name in (PN_CANVAS_SHARED_MANIFEST as Record<string, string>)) {
+    return VIRTUAL_MODULE_FALLBACK;
+  }
+  return undefined;
 }
 
 describe("client chunks", () => {
@@ -216,6 +308,8 @@ describe("client chunks", () => {
         zod,
       };
       const exported = factory(name => {
+        const virtual = resolveVirtualModule(name);
+        if (virtual !== undefined) return virtual;
         if (!(name in hostModules)) throw new Error(`Unexpected host module required: ${name}`);
         return hostModules[name];
       });
@@ -225,11 +319,11 @@ describe("client chunks", () => {
     });
   }
 
-  it("isolates design-mobile from desktop workbench / DesktopDemo / RUNTIME_SOURCE and keeps it lean", async () => {
+  it("isolates design-mobile from desktop workbench / DesktopDemo / RUNTIME_SOURCE and keeps both lean under v0.25 gates", async () => {
     const mobileCode = await readFile(join(root, "server", "generated", "design-mobile-chunk.txt"), "utf8");
     const desktopCode = await readFile(join(root, "server", "generated", "design-desktop-chunk.txt"), "utf8");
-    const mobileInputs = await bundleInputs("design-mobile-chunk.client.tsx");
-    const desktopInputs = await bundleInputs("design-desktop-chunk.client.tsx");
+    const mobileInputs = await bundleInputs("design-mobile-chunk.client.tsx", "design-mobile");
+    const desktopInputs = await bundleInputs("design-desktop-chunk.client.tsx", "design-desktop");
 
     expect(mobileInputs).not.toContain("client/canvas/desktop-workspace.tsx");
     expect(mobileInputs).not.toContain("client/canvas/desktop-demo.tsx");
@@ -246,6 +340,9 @@ describe("client chunks", () => {
     expect(mobileCode).not.toContain(JSON.stringify(previewProbe).slice(1, -1));
 
     expect(desktopInputs).not.toContain("client/canvas/mobile.tsx");
+    expect(desktopInputs).not.toContain("client/canvas/desktop-demo.tsx");
+    expect(desktopInputs).not.toContain("client/canvas/desktop-present.tsx");
+    expect(desktopInputs).not.toContain("client/canvas/desktop-compare.tsx");
     expect(desktopInputs).not.toContain("client/canvas/generated/preview-source.ts");
     expect(desktopInputs).not.toContain("client/canvas/generated/runtime-source.ts");
     expect(desktopCode).not.toContain("MobileCanvasPanel");
@@ -253,14 +350,15 @@ describe("client chunks", () => {
     expect(desktopCode).not.toContain(desktopRuntimeProbe);
     expect(desktopCode).not.toContain(JSON.stringify(desktopRuntimeProbe).slice(1, -1));
 
-    // Both design chunks stay free of `marked` and static iframe runtimes, and stay under tight byte budgets.
+    // Both design chunks stay free of `marked` and static iframe runtimes, and stay under v0.25 tight byte budgets.
     expect(mobileInputs).not.toContain("shared/canvas/markdown.ts");
     expect(mobileInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
     expect(desktopInputs).not.toContain("shared/canvas/markdown.ts");
     expect(desktopInputs.some(input => input.includes("node_modules/marked/"))).toBe(false);
-    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(300_000);
-    expect(DESIGN_DESKTOP_CHUNK.bytes).toBeLessThan(400_000);
-    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes);
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThanOrEqual(240_000);
+    expect(DESIGN_DESKTOP_CHUNK.bytes).toBeLessThanOrEqual(280_000);
+    expect(UI_CHUNK.bytes).toBeLessThanOrEqual(280_000);
+    expect(DESIGN_MOBILE_CHUNK.bytes).toBeLessThan(DESIGN_DESKTOP_CHUNK.bytes + DESIGN_DESKTOP_MODES_CHUNK.bytes);
   });
 
   it("keeps RUNTIME_SOURCE out of the lazy canvas chunk and keeps shared/workspace-state-sub.ts canvas-free", async () => {
@@ -306,28 +404,26 @@ describe("client chunks", () => {
     expect(prunedCanvas.mobileStartReading).toBeUndefined();
     expect(prunedCanvas.desktopAllArtboards).toBeUndefined();
 
+    const canvasSharedChunk = chunks.find(c => c.name === "canvas-shared")!;
     const desktopChunk = chunks.find(c => c.name === "design-desktop")!;
     const mobileChunk = chunks.find(c => c.name === "design-mobile")!;
-    const [{ code: desktopCode }, { code: mobileCode }] = await Promise.all([
+    const [{ code: sharedCanvasCode }, { code: desktopCode }, { code: mobileCode }] = await Promise.all([
+      renderChunk(canvasSharedChunk),
       renderChunk(desktopChunk),
       renderChunk(mobileChunk),
     ]);
 
-    // Mobile strips desktop whiteboard/demo copy while keeping mobile and dynamic status/report keys.
-    expect(mobileCode).not.toContain(canvasEn.desktopAllArtboards);
-    expect(mobileCode).not.toContain(canvasEn.shortcutSnapNamed);
-    expect(mobileCode).toContain(canvasEn.mobileStartReading);
-    expect(mobileCode).toContain(canvasEn.reportKind_review);
-    expect(mobileCode).toContain(canvasEn.reportFormat_compare);
-    expect(mobileCode).toContain(canvasEn.status_pending);
-
-    // Desktop strips mobile-only copy while keeping keys used by the lazily mounted canvas chunk.
+    // Canvas translations live once in canvas-shared (0 duplication in design-desktop / design-mobile).
     expect(desktopCode).not.toContain(canvasEn.mobileStartReading);
-    expect(desktopCode).not.toContain(canvasEn.mobileImmersiveEnter);
-    expect(desktopCode).toContain(canvasEn.desktopAllArtboards);
-    expect(desktopCode).toContain(canvasEn.shortcutSnapNamed);
-    expect(desktopCode).toContain(canvasEn.status_pending);
-    expect(desktopCode).toContain(canvasEn.reportKind_review);
+    expect(desktopCode).not.toContain(canvasEn.desktopAllArtboards);
+    expect(mobileCode).not.toContain(canvasEn.mobileStartReading);
+    expect(mobileCode).not.toContain(canvasEn.desktopAllArtboards);
+    expect(sharedCanvasCode).toContain(canvasEn.mobileStartReading);
+    expect(sharedCanvasCode).toContain(canvasEn.desktopAllArtboards);
+    expect(sharedCanvasCode).toContain(canvasEn.shortcutSnapNamed);
+    expect(sharedCanvasCode).toContain(canvasEn.status_pending);
+    expect(sharedCanvasCode).toContain(canvasEn.reportKind_review);
+    expect(sharedCanvasCode).toContain(canvasEn.reportFormat_compare);
   });
 
   it("keeps cockpit-chunk free of ui.tsx, launch-ui.tsx, design-popover.tsx, task-create-sheet.tsx, and keeps design-canvas-view out of index.client.tsx", async () => {
@@ -389,7 +485,6 @@ describe("client chunks", () => {
     // Prompt-only namespaces stay out of ui-chunk; UI-only namespaces stay out of prompt-chunk.
     expect(uiCode).not.toContain(kitEn.kitSend.slashBlockedNote);
     expect(uiCode).not.toContain(en.deferred.heldState);
-    expect(uiCode).toContain(en.composer.noteContext);
     expect(promptCode).not.toContain(en.designGallery.searchPlaceholder);
     expect(promptCode).not.toContain(en.cockpit.needsYouTitle);
     expect(promptCode).toContain(en.composer.sendAgent);
@@ -898,6 +993,8 @@ describe("client chunks", () => {
         zod,
       };
       factory(name => {
+        const virtual = resolveVirtualModule(name);
+        if (virtual !== undefined) return virtual;
         if (!(name in hostModules)) throw new Error(`Unexpected host module required: ${name}`);
         return hostModules[name];
       });
@@ -946,19 +1043,21 @@ describe("client chunks", () => {
       }
     };
 
-    const [desktopInputs, mobileInputs, canvasInputs] = await Promise.all([
-      bundleInputs("design-desktop-chunk.client.tsx"),
-      bundleInputs("design-mobile-chunk.client.tsx"),
-      bundleInputs("canvas-chunk.client.tsx"),
+    const [canvasSharedInputs, desktopInputs, desktopModesInputs, mobileInputs, canvasInputs] = await Promise.all([
+      bundleInputs("canvas-shared-chunk.client.tsx", "canvas-shared"),
+      bundleInputs("design-desktop-chunk.client.tsx", "design-desktop"),
+      bundleInputs("design-desktop-modes-chunk.client.tsx", "design-desktop-modes"),
+      bundleInputs("design-mobile-chunk.client.tsx", "design-mobile"),
+      bundleInputs("canvas-chunk.client.tsx", "canvas"),
     ]);
 
-    // 1. Verify full-locale host chunks (`ui`, `cockpit`, `dialogs`, `prompt`) bundle 100% of their own
-    //    referenced keys (including `_one` / `_other` plural variants) AND (for design hosts) 100% of
-    //    design-desktop / design-mobile / canvas shared keys.
+    // 1. Verify full-locale host chunks (`ui`, `gallery`, `spaces`, `board-tools`, `cockpit`, `dialogs`, `prompt`)
+    //    bundle 100% of their own referenced keys (including `_one` / `_other` plural variants) AND (for design hosts)
+    //    100% of canvas-shared / design-desktop / design-desktop-modes / design-mobile / canvas shared keys.
     const hostChunkCatalogs = new Map<string, { en: Catalog; "zh-CN": Catalog }>();
-    for (const chunkName of ["ui", "cockpit", "dialogs", "prompt"] as const) {
+    for (const chunkName of ["ui", "gallery", "spaces", "board-tools", "cockpit", "dialogs", "prompt"] as const) {
       const chunk = chunks.find(c => c.name === chunkName)!;
-      const [{ code }, ownInputs] = await Promise.all([renderChunk(chunk), bundleInputs(chunk.entry)]);
+      const [{ code }, ownInputs] = await Promise.all([renderChunk(chunk), bundleInputs(chunk.entry, chunk.name)]);
       const captured = evalChunkCatalogs(code);
       const bundled = captured.find(res => res.en && res["zh-CN"] && typeof (res.en as Record<string, unknown>).board === "object");
       expect(bundled, `${chunkName}: failed to capture bundled FULL_RESOURCES`).toBeDefined();
@@ -968,7 +1067,7 @@ describe("client chunks", () => {
 
       const loadsDesign = ownInputs.includes("client/design-canvas-view.tsx");
       const effectiveInputs = loadsDesign
-        ? [...new Set([...ownInputs, ...desktopInputs, ...mobileInputs, ...canvasInputs])]
+        ? [...new Set([...ownInputs, ...canvasSharedInputs, ...desktopInputs, ...desktopModesInputs, ...mobileInputs, ...canvasInputs])]
         : ownInputs;
       const usage = await collectChunkLocaleUsage(root, effectiveInputs, knownSharedSections) as {
         usedIds: Set<string>;
@@ -998,37 +1097,36 @@ describe("client chunks", () => {
       expect(missing, `${chunkName} is missing bundled translations`).toEqual([]);
     }
 
-    // 2. Verify design-desktop (+ lazy canvas) and design-mobile bundle 100% of their canvas locale keys,
-    //    and every shared/locales key they reference is covered by all design host chunks (ui, dialogs).
-    for (const [chunkName, sourceInputs] of [
-      ["design-desktop", [...new Set([...desktopInputs, ...canvasInputs])]],
-      ["design-mobile", mobileInputs],
-    ] as const) {
-      const chunk = chunks.find(c => c.name === chunkName)!;
+    // 2. Verify canvas-shared bundles 100% of canvas locale keys across all 5 canvas chunks (canvas-shared,
+    //    design-desktop, design-desktop-modes, design-mobile, canvas), and every shared/locales key they
+    //    reference is covered by every design host chunk (gallery, dialogs).
+    const allCanvasInputs = [...new Set([...canvasSharedInputs, ...desktopInputs, ...desktopModesInputs, ...mobileInputs, ...canvasInputs])];
+    {
+      const chunk = chunks.find(c => c.name === "canvas-shared")!;
       const { code } = await renderChunk(chunk);
       const captured = evalChunkCatalogs(code);
       const bundledCanvas = captured.find(res => res.en && res["zh-CN"] && typeof (res.en as Record<string, unknown>).panelTitle === "string");
-      expect(bundledCanvas, `${chunkName}: failed to capture bundled CANVAS_RESOURCES`).toBeDefined();
+      expect(bundledCanvas, "canvas-shared: failed to capture bundled CANVAS_RESOURCES").toBeDefined();
       const canvasBundleEn = bundledCanvas!.en as Record<string, string>;
       const canvasBundleZh = bundledCanvas!["zh-CN"] as Record<string, string>;
 
-      const canvasUsage = await collectCanvasLocaleUsage(root, sourceInputs, knownCanvasKeys) as { usedKeys: Set<string> };
+      const canvasUsage = await collectCanvasLocaleUsage(root, allCanvasInputs, knownCanvasKeys) as { usedKeys: Set<string> };
       const missingCanvas: string[] = [];
       for (const key of canvasUsage.usedKeys) {
-        if (canvasBundleEn[key] !== (canvasEn as Record<string, string>)[key]) missingCanvas.push(`${chunkName}:en:${key}`);
-        if (canvasBundleZh[key] !== (canvasZh as Record<string, string>)[key]) missingCanvas.push(`${chunkName}:zh-CN:${key}`);
+        if (canvasBundleEn[key] !== (canvasEn as Record<string, string>)[key]) missingCanvas.push(`canvas-shared:en:${key}`);
+        if (canvasBundleZh[key] !== (canvasZh as Record<string, string>)[key]) missingCanvas.push(`canvas-shared:zh-CN:${key}`);
       }
-      expect(missingCanvas, `${chunkName} is missing bundled canvas translations`).toEqual([]);
+      expect(missingCanvas, "canvas-shared is missing bundled canvas translations").toEqual([]);
 
-      const sharedUsage = await collectChunkLocaleUsage(root, sourceInputs, knownSharedSections) as { usedIds: Set<string> };
+      const sharedUsage = await collectChunkLocaleUsage(root, allCanvasInputs, knownSharedSections) as { usedIds: Set<string> };
       const missingInherited: string[] = [];
-      for (const hostName of ["ui", "dialogs"] as const) {
+      for (const hostName of ["gallery", "dialogs"] as const) {
         const hostCat = hostChunkCatalogs.get(hostName)!;
         for (const id of sharedUsage.usedIds) {
-          checkSharedIdWithPlurals(`${hostName}->${chunkName}`, hostCat.en, hostCat["zh-CN"], id, missingInherited);
+          checkSharedIdWithPlurals(`${hostName}->canvas`, hostCat.en, hostCat["zh-CN"], id, missingInherited);
         }
       }
-      expect(missingInherited, `Host chunks missing shared translations required by ${chunkName}`).toEqual([]);
+      expect(missingInherited, "Design host chunks missing shared translations required by canvas chunks").toEqual([]);
     }
 
     // 3. Verify `quick` chunk's referenced shared/locales keys (including `_one` plurals) are 100% covered by BOOT_RESOURCES.
@@ -1088,6 +1186,38 @@ describe("client chunks", () => {
       expect(refreshCalls).toBe(1);
     } finally {
       stop();
+    }
+  });
+
+  it("@pn/core/i18n layers multiple chunk translators additively without clobbering or self-binding recursion", () => {
+    const bootTr = createTranslator("en", [{ boot: { name: "BootName" } }]);
+    const chunkATr = createTranslator("en", [{ alpha: { title: "AlphaTitle" } }]);
+    const chunkBTr = createTranslator("en", [{ beta: { title: "BetaTitle" } }]);
+    const symA = Symbol("chunkA");
+    const symB = Symbol("chunkB");
+    bindTranslator(bootTr);
+    const unregA = registerTranslatorLayer(symA, chunkATr);
+    const unregB = registerTranslatorLayer(symB, chunkBTr);
+    try {
+      expect(sharedI18nT("boot.name")).toBe("BootName");
+      expect(sharedI18nT("alpha.title")).toBe("AlphaTitle");
+      expect(sharedI18nT("beta.title")).toBe("BetaTitle");
+
+      // Self-binding composite translator or same-singleton TextSource must be a safe no-op (no stack overflow).
+      bindTranslator(sharedI18nTranslator());
+      const stopFollow = followText({
+        ready: () => Promise.resolve(),
+        translator: sharedI18nTranslator,
+        subscribe: () => () => {},
+      });
+      expect(sharedI18nT("alpha.title")).toBe("AlphaTitle");
+      expect(sharedI18nT("beta.title")).toBe("BetaTitle");
+      stopFollow();
+    } finally {
+      unregA();
+      unregB();
+      clearTranslatorLayers();
+      disposeDesktopModesChunkCache();
     }
   });
 });

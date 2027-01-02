@@ -9,19 +9,9 @@ import { readDashboardRpc } from "../shared/board";
 import { readTaxonomyRpc } from "../shared/taxonomy";
 import { repoOptionsOf } from "./board-selectors";
 import { AdaptiveModal, Banner, Button, Skeleton, errorMessage, fontSize, hairline, iconSize, radius, space, toneColor } from "./kit";
-import { readPref, writePref } from "./prefs";
+import { markOnboarded, readOnboarded } from "./prefs";
 
-const ONBOARDED_KEY = "project-notes.onboarded";
-
-export function readOnboarded(): boolean {
-  const pref = readPref(ONBOARDED_KEY);
-  // Without readable Web Storage there is nowhere to remember the choice, so the guide is skipped.
-  return !pref.available || pref.value === "1";
-}
-
-function markOnboarded(): void {
-  writePref(ONBOARDED_KEY, "1");
-}
+export { readOnboarded };
 
 interface CheckLine {
   ok: boolean;

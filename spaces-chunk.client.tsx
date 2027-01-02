@@ -1,0 +1,14 @@
+import type { PluginClientContext } from "@getpaseo/plugin/client";
+import type { ChunkExtras } from "./client/lazy-chunk";
+import { followFullText } from "./client/full-translations";
+import { SpacesGlobalView } from "./client/spaces-global-view";
+
+// Paseo freezes exports before running the module body; keep the default hoisted.
+export default function chunk() { return { api: 1, createSurfaces }; }
+
+function createSurfaces(client: PluginClientContext, extras?: ChunkExtras) {
+  followFullText(client.i18n, extras?.text);
+  return {
+    SpacesGlobalView,
+  };
+}

@@ -35,7 +35,14 @@ const toastShow = vi.hoisted(() => vi.fn());
 vi.mock("@getpaseo/plugin/client/ui", () => ({ SidebarRow: () => null, Icon: () => null, useToast: () => ({ show: toastShow }) }));
 // The window: wide unless a test turns it into a phone; `turn` stands for rotation or a resized window.
 const screen = vi.hoisted(() => ({ width: 1280, listeners: new Set<() => void>(), turn(width: number) { screen.width = width; for (const listener of screen.listeners) listener(); } }));
-vi.mock("react-native", () => ({ SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Platform: { OS: "web" }, Dimensions: { get: () => ({ width: screen.width, height: 800 }), addEventListener: (_: string, listener: () => void) => { screen.listeners.add(listener); return { remove: () => screen.listeners.delete(listener) }; } } }));
+vi.mock("react-native", () => ({
+  SafeAreaView: "SafeAreaView",
+  KeyboardAvoidingView: "KeyboardAvoidingView",
+  Platform: { OS: "web" },
+  StyleSheet: { create: <T,>(styles: T) => styles, hairlineWidth: 1 },
+  Easing: { linear: (v: number) => v, quad: (v: number) => v, sin: (v: number) => v, out: (fn: unknown) => fn, inOut: (fn: unknown) => fn },
+  Dimensions: { get: () => ({ width: screen.width, height: 800 }), addEventListener: (_: string, listener: () => void) => { screen.listeners.add(listener); return { remove: () => screen.listeners.delete(listener) }; } },
+}));
 import contribute from "../index.client";
 import { contributePromptPills } from "../client/composer-pills";
 import { onComposerNotice, showComposerNotice } from "../client/composer-notice";

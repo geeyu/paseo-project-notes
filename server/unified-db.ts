@@ -187,136 +187,158 @@ export function initSchemaV2(entry: UnifiedDbEntry): void {
     // Idempotently ensure additive v2 tables (e.g. `task_summaries`) exist on already-initialized databases.
     db.exec(TASK_SUMMARIES_DDL);
   }
-  migrateLegacyDesignRecordLinks(db);
+  migrateDesignRecordsSchema(db);
   entry.schemaReady = true;
+}
+
+const RETIRED_DESIGN_RECORD_COLUMNS = new Set(["pool_id", "note_id", "workflow_state"]);
+
+function inspectDesignRecordsSchema(db: DatabaseSync): {
+  hasPoolCol: boolean;
+  hasNoteCol: boolean;
+  hasRetiredColumns: boolean;
+  hasRetiredIndex: boolean;
+} {
+  const cols = new Set(
+    (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(row => row.name),
+  );
+  const hasRetiredColumns = [...RETIRED_DESIGN_RECORD_COLUMNS].some(col => cols.has(col));
+  const hasRetiredIndex = Boolean(
+    db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_design_records_pool' LIMIT 1")
+      .get(),
+  );
+  return {
+    hasPoolCol: cols.has("pool_id"),
+    hasNoteCol: cols.has("note_id"),
+    hasRetiredColumns,
+    hasRetiredIndex,
+  };
+}
+
+/**
+ * Idempotently removes retired columns (`pool_id`, `note_id`, `workflow_state`) and index
+ * (`idx_design_records_pool`) from `design_records`. Backfills any remaining non-null legacy
+ * `pool_id` / `note_id` links into canonical `entity_links` BEFORE rebuilding the table.
+ * Re-checks schema inside a single atomic write transaction to eliminate multi-process TOCTOU races.
+ */
+function migrateDesignRecordsSchema(db: DatabaseSync): void {
+  const initial = inspectDesignRecordsSchema(db);
+  if (!initial.hasRetiredColumns && !initial.hasRetiredIndex) return;
+
+  withUnifiedTx(db, () => {
+    const current = inspectDesignRecordsSchema(db);
+    if (!current.hasRetiredColumns && !current.hasRetiredIndex) return;
+
+    if (current.hasPoolCol || current.hasNoteCol) {
+      migrateLegacyDesignRecordLinksUnlocked(db, current.hasPoolCol, current.hasNoteCol);
+    }
+
+    db.exec("DROP INDEX IF EXISTS idx_design_records_pool;");
+    if (current.hasRetiredColumns) {
+      db.exec(`
+        DROP TABLE IF EXISTS design_records_v2_clean;
+        CREATE TABLE design_records_v2_clean (
+          id TEXT PRIMARY KEY,
+          design_key TEXT NOT NULL,
+          slug TEXT,
+          archived INTEGER,
+          dismissed_needs_you_at TEXT,
+          updated_at TEXT NOT NULL
+        );
+        INSERT INTO design_records_v2_clean (id, design_key, slug, archived, dismissed_needs_you_at, updated_at)
+        SELECT id, design_key, slug, archived, dismissed_needs_you_at, updated_at FROM design_records;
+        DROP TABLE design_records;
+        ALTER TABLE design_records_v2_clean RENAME TO design_records;
+        CREATE INDEX IF NOT EXISTS idx_design_records_key ON design_records(design_key);
+      `);
+    }
+  });
 }
 
 /**
  * One-shot idempotent SSOT cutover: backfills any remaining non-null `design_records.{pool_id, note_id}`
  * into canonical `entity_links` (`design_project` / `design_task`) when the target project/task exists
- * and no matching edge is present yet, then NULLs out the retired columns on `design_records`.
+ * and no matching edge is present yet. Must be called inside the caller's write transaction.
  */
-function migrateLegacyDesignRecordLinks(db: DatabaseSync): void {
-  const probeRows = db
-    .prepare(
-      `SELECT 1 FROM design_records
-       WHERE pool_id IS NOT NULL OR note_id IS NOT NULL
-       LIMIT 1`,
-    )
-    .get();
-  if (!probeRows) return;
+function migrateLegacyDesignRecordLinksUnlocked(db: DatabaseSync, hasPoolCol: boolean, hasNoteCol: boolean): void {
+  const poolExpr = hasPoolCol ? "pool_id" : "NULL AS pool_id";
+  const noteExpr = hasNoteCol ? "note_id" : "NULL AS note_id";
+  const whereClauses: string[] = [];
+  if (hasPoolCol) whereClauses.push("pool_id IS NOT NULL");
+  if (hasNoteCol) whereClauses.push("note_id IS NOT NULL");
+  if (whereClauses.length === 0) return;
+  const whereSql = whereClauses.join(" OR ");
+  const rows = db
+    .prepare(`SELECT id, design_key, slug, ${poolExpr}, ${noteExpr}, updated_at FROM design_records WHERE ${whereSql}`)
+    .all() as Array<{
+      id: string;
+      design_key: string;
+      slug: string | null;
+      pool_id: string | null;
+      note_id: string | null;
+      updated_at: string;
+    }>;
+  if (rows.length === 0) return;
 
-  withUnifiedTx(db, () => {
-    const rows = db
-      .prepare(
-        `SELECT id, design_key, slug, pool_id, note_id, updated_at
-         FROM design_records
-         WHERE pool_id IS NOT NULL OR note_id IS NOT NULL`,
-      )
-      .all() as Array<{
-        id: string;
-        design_key: string;
-        slug: string | null;
-        pool_id: string | null;
-        note_id: string | null;
-        updated_at: string;
-      }>;
-    if (rows.length === 0) return;
+  const nowIso = new Date().toISOString();
+  const hasProject = db.prepare("SELECT 1 FROM projects WHERE id = ? LIMIT 1");
+  const hasTask = db.prepare("SELECT 1 FROM tasks WHERE id = ? LIMIT 1");
+  const hasDesignProject = db.prepare(
+    "SELECT 1 FROM entity_links WHERE relation = 'design_project' AND from_id = ? LIMIT 1",
+  );
+  const hasDesignTask = db.prepare(
+    "SELECT 1 FROM entity_links WHERE relation = 'design_task' AND from_id = ? AND to_id = ? LIMIT 1",
+  );
+  const insertLink = db.prepare(
+    `INSERT OR IGNORE INTO entity_links
+       (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+     VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
+  );
 
-    const nowIso = new Date().toISOString();
-    const hasProject = db.prepare("SELECT 1 FROM projects WHERE id = ? LIMIT 1");
-    const hasTask = db.prepare("SELECT 1 FROM tasks WHERE id = ? LIMIT 1");
-    const hasDesignProject = db.prepare(
-      "SELECT 1 FROM entity_links WHERE relation = 'design_project' AND from_id = ? LIMIT 1",
-    );
-    const hasDesignTask = db.prepare(
-      "SELECT 1 FROM entity_links WHERE relation = 'design_task' AND from_id = ? AND to_id = ? LIMIT 1",
-    );
-    const insertLink = db.prepare(
-      `INSERT OR IGNORE INTO entity_links
-         (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
-    );
-    const clearBoth = db.prepare(
-      "UPDATE design_records SET pool_id = NULL, note_id = NULL WHERE id = ?",
-    );
-    const clearPoolOnly = db.prepare(
-      "UPDATE design_records SET pool_id = NULL WHERE id = ?",
-    );
-    const clearNoteOnly = db.prepare(
-      "UPDATE design_records SET note_id = NULL WHERE id = ?",
-    );
+  let insertedLinks = 0;
+  for (const row of rows) {
+    const parsed = parseDesignRef(row.id);
+    if (!parsed) continue;
+    const designId = `${parsed.key}/${parsed.slug}`;
+    const ts = typeof row.updated_at === "string" && row.updated_at ? row.updated_at : nowIso;
 
-    let insertedLinks = 0;
-    for (const row of rows) {
-      const parsed = parseDesignRef(row.id);
-      if (!parsed) {
-        // Retired folder-only rows (`slug IS NULL`) have no canonical `entity_links` counterpart.
-        if (row.slug === null) {
-          clearBoth.run(row.id);
-        }
-        continue;
-      }
-      const designId = `${parsed.key}/${parsed.slug}`;
-      const ts = typeof row.updated_at === "string" && row.updated_at ? row.updated_at : nowIso;
-
-      const rawPoolId = typeof row.pool_id === "string" ? row.pool_id.trim() : "";
-      let poolHandled = false;
-      if (!rawPoolId || rawPoolId === INBOX_PROJECT_ID) {
-        poolHandled = true;
-      } else if (hasDesignProject.get(designId)) {
-        poolHandled = true;
-      } else if (hasProject.get(rawPoolId)) {
-        const res = insertLink.run(
-          linkEdgeId("design_project", designId, rawPoolId),
-          "design_project",
-          "design",
-          designId,
-          "project",
-          rawPoolId,
-          null,
-          ts,
-          ts,
-        );
-        if (Number(res.changes) > 0) insertedLinks += 1;
-        poolHandled = true;
-      }
-
-      const rawNoteId = typeof row.note_id === "string" ? row.note_id.trim() : "";
-      let noteHandled = false;
-      if (!rawNoteId) {
-        noteHandled = true;
-      } else if (hasDesignTask.get(designId, rawNoteId)) {
-        noteHandled = true;
-      } else if (hasTask.get(rawNoteId)) {
-        const res = insertLink.run(
-          linkEdgeId("design_task", designId, rawNoteId),
-          "design_task",
-          "design",
-          designId,
-          "task",
-          rawNoteId,
-          "primary",
-          ts,
-          ts,
-        );
-        if (Number(res.changes) > 0) insertedLinks += 1;
-        noteHandled = true;
-      }
-
-      if (poolHandled && noteHandled) {
-        clearBoth.run(row.id);
-      } else if (poolHandled && row.pool_id !== null) {
-        clearPoolOnly.run(row.id);
-      } else if (noteHandled && row.note_id !== null) {
-        clearNoteOnly.run(row.id);
-      }
+    const rawPoolId = typeof row.pool_id === "string" ? row.pool_id.trim() : "";
+    if (rawPoolId && rawPoolId !== INBOX_PROJECT_ID && !hasDesignProject.get(designId) && hasProject.get(rawPoolId)) {
+      const res = insertLink.run(
+        linkEdgeId("design_project", designId, rawPoolId),
+        "design_project",
+        "design",
+        designId,
+        "project",
+        rawPoolId,
+        null,
+        ts,
+        ts,
+      );
+      if (Number(res.changes) > 0) insertedLinks += 1;
     }
 
-    if (insertedLinks > 0) {
-      bumpMetaRevision(db, "links_revision", nowIso);
+    const rawNoteId = typeof row.note_id === "string" ? row.note_id.trim() : "";
+    if (rawNoteId && !hasDesignTask.get(designId, rawNoteId) && hasTask.get(rawNoteId)) {
+      const res = insertLink.run(
+        linkEdgeId("design_task", designId, rawNoteId),
+        "design_task",
+        "design",
+        designId,
+        "task",
+        rawNoteId,
+        "primary",
+        ts,
+        ts,
+      );
+      if (Number(res.changes) > 0) insertedLinks += 1;
     }
-  });
+  }
+
+  if (insertedLinks > 0) {
+    bumpMetaRevision(db, "links_revision", nowIso);
+  }
 }
 
 /**

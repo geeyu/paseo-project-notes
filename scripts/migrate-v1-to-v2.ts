@@ -1112,15 +1112,28 @@ export async function migrateV1ToV2(options: MigrateOptions = {}): Promise<Migra
         }
       }
 
-      // ---- 11. design-meta.json -> design_records ---------------------------------
+      // ---- 11. design-meta.json -> design_records (+ canonical entity_links) -------
       const designMetaPath = path.join(root, "design-meta.json");
       const designMetaRaw = readJsonFile(designMetaPath);
       if (existsSync(designMetaPath)) migratedJsonFiles.push("design-meta.json");
       if (isRecord(designMetaRaw)) {
         const insertDesign = v2Db.prepare(
           `INSERT OR REPLACE INTO design_records
-             (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
-           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+             (id, design_key, slug, archived, dismissed_needs_you_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?)`,
+        );
+        const hasProject = v2Db.prepare("SELECT 1 FROM projects WHERE id = ? LIMIT 1");
+        const hasTask = v2Db.prepare("SELECT 1 FROM tasks WHERE id = ? LIMIT 1");
+        const hasDesignProject = v2Db.prepare(
+          "SELECT 1 FROM entity_links WHERE relation = 'design_project' AND from_id = ? LIMIT 1",
+        );
+        const hasDesignTask = v2Db.prepare(
+          "SELECT 1 FROM entity_links WHERE relation = 'design_task' AND from_id = ? AND to_id = ? LIMIT 1",
+        );
+        const insertMetaLink = v2Db.prepare(
+          `INSERT OR IGNORE INTO entity_links
+             (id, relation, from_type, from_id, to_type, to_id, role, agent_id, created_at, updated_at)
+           VALUES (?, ?, ?, ?, ?, ?, ?, NULL, ?, ?)`,
         );
         for (const [id, value] of Object.entries(designMetaRaw)) {
           if (!isRecord(value)) continue;
@@ -1130,23 +1143,49 @@ export async function migrateV1ToV2(options: MigrateOptions = {}): Promise<Migra
           if (!valid) continue;
           const designKey = parts[0]!;
           const slug = parts.length === 2 ? parts[1]! : null;
-          // Preserve explicit `null` unbind as `""`, and `undefined` (unset) as SQL `NULL`.
-          const poolId = value.poolId === null
-            ? ""
-            : (typeof value.poolId === "string" && value.poolId.trim() ? value.poolId.trim().slice(0, 512) : null);
-          const noteId = value.noteId === null
-            ? ""
-            : (typeof value.noteId === "string" && value.noteId.trim() ? value.noteId.trim().slice(0, 160) : null);
           const archived = typeof value.archived === "boolean" ? (value.archived ? 1 : 0) : null;
           const dismissedAt = typeof value.dismissedNeedsYouAt === "string" && value.dismissedNeedsYouAt.trim()
             ? value.dismissedNeedsYouAt.trim()
             : null;
-          const workflowState = typeof value.workflowState === "string" && value.workflowState.trim()
-            ? value.workflowState.trim()
-            : null;
           const updatedAt = typeof value.updatedAt === "string" && value.updatedAt ? value.updatedAt : nowIso;
-          insertDesign.run(id, designKey, slug, poolId, noteId, archived, dismissedAt, workflowState, updatedAt);
+          insertDesign.run(id, designKey, slug, archived, dismissedAt, updatedAt);
           counts.designRecords += 1;
+
+          if (slug) {
+            const designId = `${designKey}/${slug}`;
+            const rawPoolId = typeof value.poolId === "string" ? value.poolId.trim().slice(0, 512) : "";
+            if (rawPoolId && rawPoolId !== "__inbox__" && !hasDesignProject.get(designId) && hasProject.get(rawPoolId)) {
+              const linkId = createHash("sha256").update(`design_project:${designId}:${rawPoolId}`).digest("hex").slice(0, 20);
+              const res = insertMetaLink.run(
+                `lnk-${linkId}`,
+                "design_project",
+                "design",
+                designId,
+                "project",
+                rawPoolId,
+                null,
+                updatedAt,
+                updatedAt,
+              );
+              if (Number(res.changes) > 0) counts.entityLinks += 1;
+            }
+            const rawNoteId = typeof value.noteId === "string" ? value.noteId.trim().slice(0, 160) : "";
+            if (rawNoteId && !hasDesignTask.get(designId, rawNoteId) && hasTask.get(rawNoteId)) {
+              const linkId = createHash("sha256").update(`design_task:${designId}:${rawNoteId}`).digest("hex").slice(0, 20);
+              const res = insertMetaLink.run(
+                `lnk-${linkId}`,
+                "design_task",
+                "design",
+                designId,
+                "task",
+                rawNoteId,
+                "primary",
+                updatedAt,
+                updatedAt,
+              );
+              if (Number(res.changes) > 0) counts.entityLinks += 1;
+            }
+          }
         }
       }
 

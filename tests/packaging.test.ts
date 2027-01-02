@@ -1,6 +1,7 @@
 import { describe, expect, it } from "vitest";
 import { existsSync } from "node:fs";
 import { readFile, stat } from "node:fs/promises";
+import { isBuiltin } from "node:module";
 import { join } from "node:path";
 import { build } from "esbuild";
 import { PLUGIN_VERSION } from "../server/admin-service";
@@ -54,6 +55,8 @@ describe("packaging", () => {
     ]);
     expect(Object.keys(pkg.optionalDependencies ?? {}).sort()).toEqual(["sharp"]);
     expect(pkg.scripts.build).toMatch(/^esbuild server\/cli\.ts --bundle .*--outfile=bin\/notes\.mjs/);
+    expect(pkg.scripts.build).toContain("--outfile=bin/cold-check.mjs");
+    expect(pkg.scripts.build).toContain("--outfile=bin/cold-export.mjs");
   });
 
   it("bundles the CLI from production dependencies and local sources only", async () => {
@@ -85,37 +88,21 @@ describe("packaging", () => {
       "server/auto-project/classifier.ts",
       "server/auto-project/migration.ts",
       "server/auto-project/timeline-actions.ts",
-      "server/canvas/baseline-diff.ts",
-      "server/canvas/check-sources.ts",
-      "server/canvas/check.ts",
-      "server/canvas/color-gate.ts",
-      "server/canvas/compress.ts",
-      "server/canvas/css-ast.ts",
-      "server/canvas/generated-presets.ts",
+      "server/canvas/css-var-scan.ts",
       "server/canvas/guide.ts",
-      "server/canvas/html-patch.ts",
-      "server/canvas/inline.ts",
-      "server/canvas/markdown.ts",
       "server/canvas/page-ops.ts",
       "server/canvas/paths.ts",
       "server/canvas/repo.ts",
       "server/canvas/store-core.ts",
       "server/canvas/store.ts",
-      "server/canvas/svg-gate.ts",
-      "server/canvas/svg-gate/audit.ts",
-      "server/canvas/svg-gate/browser-bbox.ts",
-      "server/canvas/svg-gate/css-cascade.ts",
-      "server/canvas/svg-gate/geometry.ts",
-      "server/canvas/svg-gate/text-metrics.ts",
-      "server/canvas/svg-gate/types.ts",
+      "server/canvas/tools.ts",
       "server/canvas/workflow-store.ts",
-      "server/canvas/zip-exchange.ts",
-      "server/canvas/zip.ts",
       "server/cli-admin.ts",
       "server/cli-admin/design-commands.ts",
       "server/cli-admin/formatters.ts",
       "server/cli-admin/pm-commands.ts",
       "server/cli.ts",
+      "server/cold-loader.ts",
       "server/daemon-rpc.ts",
       "server/db/schema-v2.ts",
       "server/design-library.ts",
@@ -181,8 +168,6 @@ describe("packaging", () => {
       "shared/canvas/design.ts",
       "shared/canvas/generated/share-runtime-source.ts",
       "shared/canvas/intent.ts",
-      "shared/canvas/markdown-schema.ts",
-      "shared/canvas/markdown.ts",
       "shared/canvas/runtime-constants.ts",
       "shared/canvas/themes.ts",
       "shared/canvas/tweaks.ts",
@@ -210,32 +195,21 @@ describe("packaging", () => {
     expect(bundledPackages.some(pkg => pkg?.startsWith("@getpaseo/"))).toBe(false);
     expect(bundledPackages).toEqual([
       "@hono/node-server",
-      "@jridgewell/sourcemap-codec",
       "@modelcontextprotocol/sdk",
       "ajv",
       "ajv-formats",
-      "apca-w3",
-      "colorparsley",
       "commander",
-      "css-tree",
-      "culori",
-      "diff",
       "entities",
       "fast-deep-equal",
       "fast-uri",
-      "fflate",
       "get-port",
       "graceful-fs",
       "hono",
       "i18next",
-      "image-size",
       "ipaddr.js",
-      "isbinaryfile",
       "json-schema-traverse",
       "lru-cache",
-      "magic-string",
       "marked",
-      "microdiff",
       "mime",
       "p-limit",
       "p-queue",
@@ -243,13 +217,82 @@ describe("packaging", () => {
       "proper-lockfile",
       "retry",
       "signal-exit",
-      "source-map-js",
-      "svg-pathdata",
-      "transformation-matrix",
       "yocto-queue",
       "zod",
       "zod-to-json-schema",
     ]);
+  });
+
+  it("bundles cold-check.mjs and cold-export.mjs from production dependencies and local sources only", async () => {
+    for (const [entry, outfile] of [
+      ["server/cold-check-entry.ts", "bin/cold-check.mjs"],
+      ["server/cold-export-entry.ts", "bin/cold-export.mjs"],
+    ] as const) {
+      const result = await build({
+        absWorkingDir: root,
+        entryPoints: [entry],
+        bundle: true,
+        platform: "node",
+        target: "node22",
+        format: "esm",
+        outfile,
+        external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "sharp"],
+        write: false,
+        metafile: true,
+        logLevel: "silent",
+      });
+      const allInputs = Object.keys(result.metafile.inputs);
+      const localInputs = allInputs.filter(input => packageOf(input) === null);
+      expect(localInputs.every(input => input.startsWith("server/") || input.startsWith("shared/"))).toBe(true);
+      const bundledPackages = [...new Set(allInputs.map(packageOf).filter(Boolean))];
+      expect(bundledPackages.some(pkg => pkg?.startsWith("@getpaseo/"))).toBe(false);
+      expect(bundledPackages.some(pkg => /^(react|react-dom|react-native)$/.test(pkg ?? ""))).toBe(false);
+
+      // P0-1 guard: emitted cold ESM bundles MUST NOT retain any external `@getpaseo/*` imports
+      // (devDependencies are omitted in production `npm ci --omit=dev` installs).
+      const outputExternals = new Set<string>();
+      for (const out of Object.values(result.metafile.outputs)) {
+        for (const imp of out.imports) if (imp.external) outputExternals.add(imp.path);
+      }
+      expect(
+        [...outputExternals].filter(dep => !isBuiltin(dep) && dep !== "sharp"),
+        `${outfile} emitted unexpected external imports (devDependencies break npm ci --omit=dev)`,
+      ).toEqual([]);
+    }
+  });
+
+  it("keeps index.server.ts CJS compile bundle under 3.20 MiB and free of statically bundled cold packages", async () => {
+    const result = await build({
+      absWorkingDir: root,
+      entryPoints: ["index.server.ts"],
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "cjs",
+      external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "node:*", "sharp"],
+      write: false,
+      metafile: true,
+      logLevel: "silent",
+    });
+    const bytes = result.outputFiles[0]!.contents.byteLength;
+    expect(bytes).toBeLessThanOrEqual(3_355_443);
+
+    const bundledPackages = new Set(Object.keys(result.metafile.inputs).map(packageOf).filter(Boolean));
+    const forbiddenColdPackages = [
+      "parse5",
+      "css-tree",
+      "culori",
+      "apca-w3",
+      "svg-pathdata",
+      "transformation-matrix",
+      "marked",
+      "fflate",
+      "hono",
+      "@hono/node-server",
+    ];
+    for (const pkg of forbiddenColdPackages) {
+      expect(bundledPackages.has(pkg), `index.server.ts must not statically bundle cold package "${pkg}"`).toBe(false);
+    }
   });
 
   it("pins the Paseo SDK to the manifest minimum and resolves every package from the public registry", async () => {
@@ -350,12 +393,24 @@ describe("packaging", () => {
     const bundledNodeModules = Object.keys(hostCompiledEntry.metafile.inputs).filter(input => input.includes("node_modules/"));
     expect(bundledNodeModules).toEqual([]);
 
+    const pnCoreAllowed = new Set(Object.keys((await json("shared/pn-core-manifest.json")) as Record<string, string>));
+    const pnCanvasSharedAllowed = new Set(Object.keys((await json("shared/pn-canvas-shared-manifest.json")) as Record<string, string>));
+    const canvasSharedConsumers = new Set(["canvas", "design-desktop", "design-desktop-modes", "design-mobile"]);
+
     const chunks: Array<{ name: string }> = await json("client-chunks.json");
     for (const chunk of chunks) {
       const bundle = await readFile(join(root, "server", "generated", `${chunk.name}-chunk.txt`), "utf8");
       const requires = [...new Set([...bundle.matchAll(/require\("([^"]+)"\)/g)].map(match => match[1]!))];
       expect(requires, `chunk "${chunk.name}" must not import deprecated @getpaseo/plugin/client/react-native`).not.toContain("@getpaseo/plugin/client/react-native");
-      expect(requires.filter(dep => !allowed.has(dep))).toEqual([]);
+      const chunkAllowed = new Set([
+        ...allowed,
+        ...pnCoreAllowed,
+        ...(canvasSharedConsumers.has(chunk.name) ? pnCanvasSharedAllowed : []),
+      ]);
+      expect(
+        requires.filter(dep => !chunkAllowed.has(dep)),
+        `chunk "${chunk.name}" required unexpected external module`,
+      ).toEqual([]);
     }
   });
 

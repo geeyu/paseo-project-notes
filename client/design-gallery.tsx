@@ -13,8 +13,11 @@ import {
   EmptyState, IconButton, NO_WRAP_LABEL, ProjectMark, Skeleton, Spacer, StatusDot, VirtualFlatList,
   cardElevation, control, fontSize, hairline, hoverable, iconSize, isDarkTheme, radius, relativeTime, space, toneColor, withAlpha, type Tone,
 } from "./kit";
+import { designDisplayTitle, designMatchesSearch } from "./design-search";
 import { webHoverProps } from "./platform/capabilities";
 import { queryKeys } from "./queries/keys";
+
+export { designDisplayTitle, designMatchesSearch };
 
 export type DesignGalleryStatus = "all" | CoreDesignLifecycleState | "archived" | "report";
 export type DesignBoardColumnId = CoreDesignLifecycleState;
@@ -28,10 +31,6 @@ export function designLifecycleOf(design: DesignLibraryEntryView): CoreDesignLif
   return normalizeCoreDesignState(design.lifecycleState);
 }
 
-export function designDisplayTitle(design: Pick<DesignLibraryEntryView, "title" | "slug" | "key">): string {
-  return sanitizeDesignLabel({ title: design.title, slug: design.slug, key: design.key }, t("designs.cardUntitled"));
-}
-
 /** Unified version & branch count summary shared between DesignGallery cards and card detail dialogs. */
 export function formatDesignVersionStats(
   design: Pick<DesignLibraryEntryView, "versionCount" | "branchCount" | "activeBaseline">,
@@ -42,15 +41,6 @@ export function formatDesignVersionStats(
   return branchCount > 1
     ? `${t("vNext.versionBadge", { versions: versionCount })} · ${t("vNext.branchBadge", { branches: branchCount })}`
     : t("vNext.versionBadge", { versions: versionCount });
-}
-
-export function designMatchesSearch(design: DesignLibraryEntryView, needle: string, poolName: string): boolean {
-  if (!needle) return true;
-  return [
-    designDisplayTitle(design), design.summary ?? "", poolName,
-    sanitizeDisplayTitle(design.poolName) ?? "", sanitizeDisplayTitle(design.noteTitle) ?? "",
-    ...(design.artboards ?? []), ...(design.stageTitles ?? []),
-  ].join(" ").toLowerCase().includes(needle);
 }
 
 function reportMatchesSearch(report: AttachedReportSummary, needle: string): boolean {

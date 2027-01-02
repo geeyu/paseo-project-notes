@@ -44,9 +44,16 @@ export function blockingOpenDecisions(workflow: DesignWorkflowFile): DesignDecis
   return workflow.decisions.filter((decision) => decision.status === "open" && decision.blocking);
 }
 
+/** True when a design is actively editing a new revision draft on top of a locked baseline. */
+export function isRevisionDraft(
+  workflow: Pick<DesignWorkflowFile, "state" | "activeBaseline"> | null | undefined,
+): boolean {
+  return Boolean(workflow && normalizeCoreDesignState(workflow.state) === "drafting" && workflow.activeBaseline);
+}
+
 /** A confirmed baseline that at least one active implementation page has not received yet. */
 export function needsDevSyncOf(workflow: DesignWorkflowFile, devAgents: readonly DevAgent[]): boolean {
-  if ((workflow.state !== "approved" && workflow.state !== "implementing") || !workflow.activeBaseline) return false;
+  if (normalizeCoreDesignState(workflow.state) !== "approved" || !workflow.activeBaseline) return false;
   return devAgents.some((agent) => agent.syncedVersion !== workflow.activeBaseline);
 }
 
@@ -115,7 +122,7 @@ export interface PrimaryWorkflowActionDescriptor {
 }
 
 export interface OverviewBannerPresentation {
-  kind: "archived" | "revising" | "unsynced" | "in_review" | "delivered" | "implementing" | "approved";
+  kind: "archived" | "unsynced" | "in_review" | "approved";
   title: string;
   text: string;
   tone: WorkflowBannerTone;
@@ -260,18 +267,16 @@ export function derivePrimaryWorkflowAction(input: PrimaryWorkflowActionInput): 
   ): PrimaryWorkflowActionDescriptor => ({ key, labelKey, confirmKind, disabled });
 
   if (isReadOnly || !hasManifest) return mk("share", "actionShare");
-  const rawState = workflow?.state;
-  const coreState = normalizeCoreDesignState(rawState);
+  const coreState = normalizeCoreDesignState(workflow?.state);
 
   if (coreState === "drafting" && starter) {
     if (!hasAgent) return mk("add-artboard", "addArtboardAction");
     return mk("ask-agent-draft", "actionAskAgentDraft");
   }
-  if (rawState === "revising") return mk("confirm-revision", "actionConfirmRevision", "approve");
+  if (isRevisionDraft(workflow)) return mk("confirm-revision", "actionConfirmRevision", "approve");
   if (coreState === "drafting" || coreState === "in_review") {
     return mk("confirm-design", "actionConfirmDesign", "approve");
   }
-  if (rawState === "delivered") return mk("share", "actionShare");
   if (devAgents.length === 0) {
     if (!hasAgent && !hasLinkedTask) return mk("share", "actionShare");
     return mk("start-implementation", "actionStartImplementation");
@@ -280,15 +285,15 @@ export function derivePrimaryWorkflowAction(input: PrimaryWorkflowActionInput): 
   return needsSync ? mk("sync-dev", "actionSyncToDev", "sync") : mk("open-dev", "actionOpenDevPage", null, false);
 }
 
-/** True when a design requires human attention (review, revision, open decisions, or pending dev sync). */
+/** True when a design requires human attention (review, revision draft, open decisions, or pending dev sync). */
 export function needsWorkflowAttention(
   workflow: DesignWorkflowFile | null | undefined,
   devAgents: readonly DevAgent[],
 ): boolean {
   if (!workflow) return false;
   return (
-    workflow.state === "in_review" ||
-    workflow.state === "revising" ||
+    normalizeCoreDesignState(workflow.state) === "in_review" ||
+    isRevisionDraft(workflow) ||
     workflow.decisions.some((decision) => decision.status === "open") ||
     needsDevSyncOf(workflow, devAgents)
   );
@@ -417,7 +422,7 @@ export function deriveConfirmPresentation(
       ? t("syncTitle", { version: activeBaseline ?? workingVersion })
       : confirm === "discard"
         ? t("discardTitle")
-        : workflow?.state === "revising"
+        : isRevisionDraft(workflow)
           ? t("confirmRevisionTitle", { version: workingVersion })
           : t("confirmDesignTitle", { version: workingVersion });
   const primaryLabel =
@@ -439,7 +444,7 @@ export function deriveConfirmPresentation(
 
 /** Derives secondary overflow menu workflow action availability across Desktop and Mobile. */
 export function deriveWorkflowMenuFlags(input: {
-  workflow: Pick<DesignWorkflowFile, "state"> | null | undefined;
+  workflow: Pick<DesignWorkflowFile, "state" | "activeBaseline"> | null | undefined;
   isReadOnly: boolean;
   starter: boolean;
 }): WorkflowMenuFlags {
@@ -447,9 +452,10 @@ export function deriveWorkflowMenuFlags(input: {
   if (isReadOnly || !workflow) {
     return { showConfirmDesignInMenu: false, showDiscardRevision: false };
   }
+  const coreState = normalizeCoreDesignState(workflow.state);
   return {
-    showConfirmDesignInMenu: workflow.state === "drafting" && starter,
-    showDiscardRevision: workflow.state === "revising",
+    showConfirmDesignInMenu: coreState === "drafting" && starter,
+    showDiscardRevision: isRevisionDraft(workflow),
   };
 }
 

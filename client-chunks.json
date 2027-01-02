@@ -1,8 +1,20 @@
 [
   {
+    "name": "canvas-shared",
+    "entry": "canvas-shared-chunk.client.tsx",
+    "manifest": "CANVAS_SHARED_CHUNK",
+    "api": 1
+  },
+  {
     "name": "canvas",
     "entry": "canvas-chunk.client.tsx",
     "manifest": "CANVAS_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "design-desktop-modes",
+    "entry": "design-desktop-modes-chunk.client.tsx",
+    "manifest": "DESIGN_DESKTOP_MODES_CHUNK",
     "api": 1
   },
   {
@@ -21,6 +33,24 @@
     "name": "ui",
     "entry": "ui-chunk.client.tsx",
     "manifest": "UI_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "gallery",
+    "entry": "gallery-chunk.client.tsx",
+    "manifest": "GALLERY_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "spaces",
+    "entry": "spaces-chunk.client.tsx",
+    "manifest": "SPACES_CHUNK",
+    "api": 1
+  },
+  {
+    "name": "board-tools",
+    "entry": "board-tools-chunk.client.tsx",
+    "manifest": "BOARD_TOOLS_CHUNK",
     "api": 1
   },
   {

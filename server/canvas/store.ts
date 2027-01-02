@@ -33,16 +33,17 @@ import { prune } from "../../shared/canvas/tweaks";
 import type { DesignSummary, DesignView } from "../../shared/canvas/rpc";
 import type { MarkdownBlock } from "../../shared/canvas/markdown-schema";
 import { t } from "../../shared/text";
+import { loadColdExport, type ColdLoaderOptions } from "../cold-loader";
 import { externalLockFile, withPathLock } from "../path-lock";
 import {
   captureRevisionSnapshot as captureDesignRevisionSnapshot,
   listRevisionSnapshots,
   type CaptureRevisionInput,
 } from "../design-library";
-import { createInlineAssetMemo } from "./inline";
-import { parseMarkdown } from "./markdown";
+import type { InlineAssetMemo } from "./inline";
 import { designDir, designRoot, resolveInside } from "./paths";
 import { readTweakValuesFromDir } from "./page-ops";
+import type { ImportResult } from "./zip-exchange";
 import {
   describe,
   ensureDesignExists,
@@ -103,13 +104,32 @@ export {
   type MarkSyncedInput,
 } from "./workflow-store";
 
-export {
-  MAX_EXPORT_BYTES,
-  exportDesign,
-  MAX_IMPORT_BYTES,
-  importDesign,
-  type ImportResult,
-} from "./zip-exchange";
+export type { ImportResult };
+
+/** An export bigger than this is refused; it travels to the app in one message. */
+export const MAX_EXPORT_BYTES = 20 * 1024 * 1024;
+/** An import that unpacks to more than this is refused. */
+export const MAX_IMPORT_BYTES = 50 * 1024 * 1024;
+
+export async function exportDesign(
+  root: string,
+  slug: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<{ fileName: string; zip: Buffer }> {
+  const { exportDesign: run } = await loadColdExport(env ? { env } : undefined);
+  return run(root, slug, designKey, env);
+}
+
+export async function importDesign(
+  root: string,
+  zip: Buffer,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+): Promise<ImportResult> {
+  const { importDesign: run } = await loadColdExport(env ? { env } : undefined);
+  return run(root, zip, designKey, env);
+}
 
 export {
   ConflictError,
@@ -258,7 +278,10 @@ export async function readReportContent(
   } catch (error) {
     throw isMissing(error) ? new DesignWorkflowError("REPORT_FILE_MISSING", t("serverCanvas.reportFileMissing", { file: meta.file })) : error;
   }
-  if (meta.format === "markdown") return { meta, markdown: text, blocks: parseMarkdown(text) };
+  if (meta.format === "markdown") {
+    const { parseMarkdown } = await loadColdExport(env ? { env } : undefined);
+    return { meta, markdown: text, blocks: parseMarkdown(text) };
+  }
   if (meta.format === "html") return { meta, html: text };
   let json: unknown;
   try {
@@ -571,8 +594,15 @@ export async function summarize(root: string, slug: string, designKey?: string, 
   };
 }
 
-export function viewDesign(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<DesignView> {
-  return viewDesignFromDir(designDir(root, slug, designKey, env), slug, designRoot(root, designKey, env));
+export function viewDesign(
+  root: string,
+  slug: string,
+  designKey?: string,
+  env?: Record<string, string | undefined>,
+  coldLoader?: ColdLoaderOptions,
+): Promise<DesignView> {
+  const effectiveColdLoader = coldLoader ?? (env ? { env } : undefined);
+  return viewDesignFromDir(designDir(root, slug, designKey, env), slug, designRoot(root, designKey, env), effectiveColdLoader);
 }
 
 export function captureRevisionSnapshot(
@@ -586,7 +616,12 @@ export function captureRevisionSnapshot(
 }
 
 /** Renders one design directly from a folder (live working dir or `baselines/<version>/`). */
-export async function viewDesignFromDir(dir: string, slug: string, directory: string): Promise<DesignView> {
+export async function viewDesignFromDir(
+  dir: string,
+  slug: string,
+  directory: string,
+  coldLoader?: ColdLoaderOptions,
+): Promise<DesignView> {
   const [read, version, workflow, reports, revisions] = await Promise.all([
     readManifestFromDir(dir, slug),
     designVersionFromDir(dir),
@@ -609,9 +644,11 @@ export async function viewDesignFromDir(dir: string, slug: string, directory: st
     };
   }
   const artboardLimit = pLimit(8);
-  const assetMemo = createInlineAssetMemo();
+  const assetMemo: InlineAssetMemo = { files: new Map(), dataUrls: new Map(), stylesheets: new Map() };
   const artboards = await Promise.all(
-    read.manifest.artboards.map((artboard) => artboardLimit(() => renderArtboardFromDir(dir, artboard, { assetMemo }))),
+    read.manifest.artboards.map((artboard) =>
+      artboardLimit(() => renderArtboardFromDir(dir, artboard, { assetMemo, ...(coldLoader ? { coldLoader } : {}) })),
+    ),
   );
   const tweakValues = prune(
     read.manifest.tweaks ?? [],

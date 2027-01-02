@@ -4,8 +4,13 @@ import { followFullText } from "./client/full-translations";
 import { BindPicker } from "./client/chat-footer/bind-modal";
 import { registerDesignCanvasPrefetch } from "./client/design-canvas-view";
 import { DesignDialog, TaskDialog } from "./client/design-popover";
+import { DetailMarkButtons, NoteDetail } from "./client/detail";
+import { EditorForm } from "./client/editor";
+import { WorkspaceBinder } from "./client/launch-ui";
 import { DesignLinkPickerModal } from "./client/primitives/design-link-picker";
+import { ReparentPicker } from "./client/primitives/reparent-picker";
 import { TaskNewDesignModal } from "./client/primitives/task-detail-shared";
+import { QuickManager } from "./client/quick-ui";
 import { TaskCreateSheet } from "./client/task-create-sheet";
 
 // Paseo freezes exports before running the module body; keep the default hoisted.
@@ -21,5 +26,11 @@ function createSurfaces(client: PluginClientContext, extras?: ChunkExtras) {
     TaskCreateSheet,
     DesignLinkPickerModal,
     TaskNewDesignModal,
+    NoteDetail,
+    DetailMarkButtons,
+    EditorForm,
+    WorkspaceBinder,
+    ReparentPicker,
+    QuickManager,
   };
 }

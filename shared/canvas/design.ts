@@ -304,15 +304,25 @@ export function isOpen(comment: Comment): boolean {
 
 // ---- Workflow (business state, baselines, decisions, revisions) --------------------------
 
-export const designLifecycleStateSchema = /* @__PURE__ */ (() => z.enum([
-  "drafting",
-  "in_review",
-  "approved",
-  "implementing",
-  "delivered",
-  "revising",
-]))();
-export type DesignLifecycleState = z.infer<typeof designLifecycleStateSchema>;
+export const CORE_DESIGN_STATES = ["drafting", "in_review", "approved"] as const;
+export type CoreDesignLifecycleState = (typeof CORE_DESIGN_STATES)[number];
+
+/** Single boundary normalizer collapsing legacy 6-state values into the 3 canonical design states. */
+export function normalizeCoreDesignState(state: string | null | undefined): CoreDesignLifecycleState {
+  if (state === "in_review") return "in_review";
+  if (state === "approved" || state === "implementing" || state === "delivered") return "approved";
+  return "drafting";
+}
+
+function preprocessLegacyDesignState(raw: unknown): unknown {
+  if (raw === "implementing" || raw === "delivered") return "approved";
+  if (raw === "revising") return "drafting";
+  return raw;
+}
+
+export const designLifecycleStateSchema = /* @__PURE__ */ (() =>
+  z.preprocess(preprocessLegacyDesignState, z.enum(CORE_DESIGN_STATES)))();
+export type DesignLifecycleState = CoreDesignLifecycleState;
 
 export const decisionStatusSchema = /* @__PURE__ */ (() => z.enum(["open", "resolved", "converged", "dropped"]))();
 export type DecisionStatus = z.infer<typeof decisionStatusSchema>;
@@ -430,16 +440,6 @@ export const designVersionNodeSchema = /* @__PURE__ */ (() => z.object({
   createdBy: z.enum(["user", "agent"]).default("user"),
 }))();
 export type DesignVersionNode = z.infer<typeof designVersionNodeSchema>;
-
-export const CORE_DESIGN_STATES = ["drafting", "in_review", "approved"] as const;
-export type CoreDesignLifecycleState = (typeof CORE_DESIGN_STATES)[number];
-
-/** Collapses legacy 6-state values into the 3 canonical user-facing design states. */
-export function normalizeCoreDesignState(state: DesignLifecycleState | string | null | undefined): CoreDesignLifecycleState {
-  if (state === "in_review") return "in_review";
-  if (state === "approved" || state === "implementing" || state === "delivered") return "approved";
-  return "drafting";
-}
 
 export const designRevisionSnapshotSchema = /* @__PURE__ */ (() => z.object({
   id: revisionIdSchema,

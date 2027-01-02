@@ -16,12 +16,12 @@ import { t } from "../../shared/text";
 import { registerHandlers as registerCanvasHandlers } from "../canvas/handlers";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
+import { loadColdExport } from "../cold-loader";
 import { createBlankDesignInLibrary } from "../design-library";
 import { buildDesignLibraryView } from "../design-library-view";
 import { notesCliPath } from "../orchestrate";
-import { listExportRecords, reportRoot, reviveServingHub, stopExport } from "../report";
-import { runReportExport } from "../report-export-service";
-import { listShareHostCandidates, readReportServerState, readShareConfig, rebindHubForConfig, writeShareConfig } from "../report-server";
+import { listExportRecords } from "../report/export-store";
+import { reportRoot } from "../report/types";
 import type { Paseo, PluginContainer } from "./container";
 
 /**
@@ -156,21 +156,40 @@ export function registerDesignRpcs(container: PluginContainer): void {
     designWorkflowService.cleanDesign({ key, slug, paseo }),
   );
 
-  handle(reportExportRpc, (input, { paseo }) => runReportExport(input, { paseo, cliPath: notesCliPath }));
+  handle(reportExportRpc, async (input, { paseo }) => {
+    const { runReportExport } = await loadColdExport({ paseo });
+    return runReportExport(input, { paseo, cliPath: notesCliPath });
+  });
   handle(reportListRpc, async (_input, { paseo }) => {
     const root = reportRoot();
-    const cliPath = (await notesCliPath(paseo).catch(() => null)) ?? undefined;
-    await reviveServingHub({ root, ...(cliPath ? { cliPath } : {}) }).catch(() => undefined);
-    const [records, shareConfig, state] = await Promise.all([listExportRecords({ root }), readShareConfig(root), readReportServerState(root)]);
+    const [cliPath, cold] = await Promise.all([
+      notesCliPath(paseo).catch(() => null),
+      loadColdExport({ paseo }),
+    ]);
+    await cold.reviveServingHub({ root, ...(cliPath ? { cliPath } : {}) }).catch(() => undefined);
+    const [records, shareConfig, state] = await Promise.all([
+      listExportRecords({ root }),
+      cold.readShareConfig(root),
+      cold.readReportServerState(root),
+    ]);
     const hubBindHost = state ? state.bindHost ?? (state.host === "127.0.0.1" ? "127.0.0.1" : "0.0.0.0") : null;
-    return { exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)), shareConfig, hostCandidates: listShareHostCandidates(), hubBindHost };
+    return {
+      exports: records.sort((a, b) => b.createdAt.localeCompare(a.createdAt)),
+      shareConfig,
+      hostCandidates: cold.listShareHostCandidates(),
+      hubBindHost,
+    };
   });
   handle(reportShareConfigRpc, async (input, { paseo }) => {
     const root = reportRoot();
-    const written = await writeShareConfig(root, input);
+    const cold = await loadColdExport({ paseo });
+    const written = await cold.writeShareConfig(root, input);
     const cliPath = (await notesCliPath(paseo).catch(() => null)) ?? undefined;
-    await rebindHubForConfig(root, written, cliPath ? { cliPath } : {}).catch(() => undefined);
+    await cold.rebindHubForConfig(root, written, cliPath ? { cliPath } : {}).catch(() => undefined);
     return written;
   });
-  handle(reportStopRpc, async ({ id }) => stopExport(id, { root: reportRoot() }));
+  handle(reportStopRpc, async ({ id }, { paseo }) => {
+    const { stopExport } = await loadColdExport({ paseo });
+    return stopExport(id, { root: reportRoot() });
+  });
 }

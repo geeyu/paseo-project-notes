@@ -179,7 +179,7 @@ const handlers: Record<string, (input: never) => unknown> = {
   "project-notes.canvas.approve_design": (rawInput) => {
     const input = rawInput as unknown as { acceptRecommendedDefaults?: boolean; requestId: string; syncedAgentId?: string };
     const wf = current.workflow;
-    const version = wf.state === "revising" ? wf.workingVersion : wf.workingVersion || "v1.0";
+    const version = wf.workingVersion || "v1.0";
     const decisions = wf.decisions.map((decision) =>
       decision.status === "open" && decision.blocking && input.acceptRecommendedDefaults
         ? { ...decision, status: "resolved" as const, chosenOptionId: decision.options.find((option) => option.recommended)?.id ?? decision.options[0]?.id ?? null, resolvedAt: "2026-12-19T01:00:00.000Z" }
@@ -211,7 +211,7 @@ const handlers: Record<string, (input: never) => unknown> = {
     return { syncedAgentId: target, sentMessagePreview: "已更新到 v1.1", workflow: current.workflow };
   },
   "project-notes.canvas.start_revision": () => {
-    current = { ...current, workflow: { ...current.workflow, state: "revising", workingVersion: "v1.1" } };
+    current = { ...current, workflow: { ...current.workflow, state: "drafting", workingVersion: "v1.1" } };
     return { workflow: current.workflow };
   },
   "project-notes.canvas.discard_revision": () => {
@@ -703,7 +703,7 @@ describe("mobile canvas block paging", () => {
   it("collapses legacy revising onto 3-state drafting in Overview and opens Baseline History via overflow menu", async () => {
     current = makeDesign({
       workflow: {
-        state: "revising",
+        state: "drafting",
         activeBaseline: "v1.0",
         workingVersion: "v1.1",
         baselines: [

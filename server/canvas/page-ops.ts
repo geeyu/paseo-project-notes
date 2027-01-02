@@ -1,7 +1,6 @@
 import { lstat, readFile, realpath, rm } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
-import { parse, type DefaultTreeAdapterTypes } from "parse5";
 import {
   artboardKind,
   artboardSchema,
@@ -24,10 +23,10 @@ import {
   type TweakValues,
   tweaksFileSchema,
 } from "../../shared/canvas/tweaks";
+import { loadColdExport } from "../cold-loader";
 import { clearJsonCache, fingerprintCache } from "../design-library/paths";
-import { htmlUsesCssVariable } from "./check";
+import { hasInlinedHtmlArtifacts, htmlUsesCssVariable, isBlocksTemplateHtml } from "./css-var-scan";
 import { starterArtboardHtml } from "./guide";
-import { findByDcId, replaceText, setInlineStyle } from "./html-patch";
 import { designDir, resolveInside } from "./paths";
 import {
   contentHash,
@@ -41,124 +40,10 @@ import {
 } from "./store-core";
 import { enterRevisingIfApprovedUnlocked, withDesignDirLock } from "./workflow-store";
 
+export { isBlocksTemplateHtml };
+
 /** Thrown when the page changed on disk since the canvas read it, e.g. because the agent edited it. */
 export class ConflictError extends Error {}
-
-const BLOCKS_DISALLOWED_TAGS = new Set([
-  "svg",
-  "script",
-  "canvas",
-  "table",
-  "iframe",
-  "video",
-  "audio",
-  "form",
-  "input",
-  "select",
-  "textarea",
-  "img",
-  "object",
-  "embed",
-]);
-
-const BLOCKS_COMPLEX_LAYOUT_TAGS = new Set([
-  "nav",
-  "aside",
-  "dialog",
-  "details",
-  "fieldset",
-]);
-
-const STARTER_MAIN_DC_IDS = new Set(["board-root", "spec-root", "screen-root"]);
-
-function walkParsedElements(
-  root: DefaultTreeAdapterTypes.Node,
-  visit: (element: DefaultTreeAdapterTypes.Element) => boolean | void,
-): void {
-  const stack: DefaultTreeAdapterTypes.Node[] = [root];
-  while (stack.length > 0) {
-    const node = stack.pop()!;
-    if ("tagName" in node && "attrs" in node) {
-      if (visit(node) === false) return;
-      if (node.nodeName === "template" && "content" in node && node.content) {
-        stack.push(node.content as DefaultTreeAdapterTypes.Node);
-      }
-    }
-    if ("childNodes" in node && Array.isArray(node.childNodes)) {
-      for (let i = node.childNodes.length - 1; i >= 0; i -= 1) {
-        stack.push(node.childNodes[i]!);
-      }
-    }
-  }
-}
-
-function getElementAttr(element: DefaultTreeAdapterTypes.Element, name: string): string | null {
-  const lower = name.toLowerCase();
-  const found = element.attrs.find((attr) => attr.name.toLowerCase() === lower);
-  return found ? found.value : null;
-}
-
-/**
- * Returns true when `rawHtml` is safe to edit losslessly in structured `blocks` mode:
- * either explicitly tagged `data-dc-template="blocks-v1"`, or a simple starter skeleton
- * without `<svg>`/`<script>`/`<canvas>`/`<table>`/form/media elements. Complex AI-authored
- * artboards return `false` so blocks mode never silently destroys custom layouts or visuals.
- */
-export function isBlocksTemplateHtml(rawHtml: string): boolean {
-  if (!rawHtml.trim()) return true;
-  const doc = parse(rawHtml);
-  let hasDisallowedTag = false;
-  let hasComplexLayoutTag = false;
-  let hasBlocksTemplateAttr = false;
-  let hasStarterMarker = false;
-  let hasStarterMainRoot = false;
-  let hasBoardDescription = false;
-
-  walkParsedElements(doc, (element) => {
-    const tag = element.tagName.toLowerCase();
-    if (BLOCKS_DISALLOWED_TAGS.has(tag)) {
-      hasDisallowedTag = true;
-      return false;
-    }
-    if (BLOCKS_COMPLEX_LAYOUT_TAGS.has(tag)) {
-      hasComplexLayoutTag = true;
-    }
-    if (getElementAttr(element, "data-dc-template") === "blocks-v1") {
-      hasBlocksTemplateAttr = true;
-    }
-    if (getElementAttr(element, "data-dc-starter") === "true") {
-      hasStarterMarker = true;
-    }
-    const dcId = getElementAttr(element, "data-dc-id");
-    if (tag === "main" && dcId && STARTER_MAIN_DC_IDS.has(dcId)) {
-      hasStarterMainRoot = true;
-    }
-    if (dcId === "board-description") {
-      hasBoardDescription = true;
-    }
-  });
-
-  if (hasDisallowedTag) return false;
-  if (hasBlocksTemplateAttr) return true;
-  if (hasStarterMarker) return true;
-  if (hasStarterMainRoot && hasBoardDescription && !hasComplexLayoutTag) return true;
-  return false;
-}
-
-function hasInlinedHtmlArtifacts(rawHtml: string): boolean {
-  const doc = parse(rawHtml);
-  let found = false;
-  walkParsedElements(doc, (element) => {
-    for (const attr of element.attrs) {
-      const lower = attr.name.toLowerCase();
-      if (lower === "data-dc-href" || lower === "data-dc-src") {
-        found = true;
-        return false;
-      }
-    }
-  });
-  return found;
-}
 
 export interface ArtboardSourceResult {
   rawHtml: string;
@@ -201,7 +86,7 @@ export function patchPage(
   slug: string,
   artboardId: string,
   expected: string,
-  patch: (text: string, artboard: Artboard) => string,
+  patch: (text: string, artboard: Artboard) => string | Promise<string>,
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string; workflowChanged: boolean }> {
@@ -215,7 +100,7 @@ export function patchPage(
     const file = await resolveInside(dir, dir, artboard.file);
     const text = await readFile(file, "utf8");
     if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
-    await writeFileAtomic(file, patch(text, artboard));
+    await writeFileAtomic(file, await patch(text, artboard));
     const view = await renderArtboard(root, slug, artboard, designKey, env);
     const workflowChanged = await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => false);
     return { source: view.source, version: view.version, workflowChanged };
@@ -233,7 +118,8 @@ export function moveElement(
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string; workflowChanged: boolean }> {
-  return patchPage(root, slug, artboardId, expected, (text, artboard) => {
+  return patchPage(root, slug, artboardId, expected, async (text, artboard) => {
+    const { findByDcId, setInlineStyle } = await loadColdExport(env ? { env } : undefined);
     const tags = findByDcId(text, dcId);
     if (tags.length === 0) throw new Error(`No element with data-dc-id="${dcId}" in ${artboard.file}`);
     if (tags.length > 1) throw new Error(`${tags.length} elements share data-dc-id="${dcId}" in ${artboard.file}`);
@@ -254,7 +140,10 @@ export function editText(
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<{ source: string; version: string; workflowChanged: boolean }> {
-  return patchPage(root, slug, artboardId, expected, (text) => replaceText(text, target, before, after), designKey, env);
+  return patchPage(root, slug, artboardId, expected, async (text) => {
+    const { replaceText } = await loadColdExport(env ? { env } : undefined);
+    return replaceText(text, target, before, after);
+  }, designKey, env);
 }
 
 /** Pins an artboard where it was dragged, or with null returns it to the automatic layout. */

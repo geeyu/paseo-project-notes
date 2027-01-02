@@ -6,7 +6,8 @@ import { t } from "../../../shared/text";
 import { keyFromDirectory } from "../../canvas/paths";
 import { readDesignState } from "../../design-library";
 import { resolveSpaceArchivedState } from "../../projections/space-context-projection";
-import { listExportRecords, reportRoot } from "../../report";
+import { listExportRecords } from "../../report/export-store";
+import { reportRoot } from "../../report/types";
 import { getDefaultWorkspaceTitleCache } from "../../workspace-titles";
 import {
   AdminError,

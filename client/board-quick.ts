@@ -3,7 +3,7 @@ import type { BoardItem, BoardSnapshot } from "../shared/board";
 import type { PromptItem } from "../shared/prompts";
 import type { QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
-import { isTemplate, quickChanges, quickCorrections, quickCorrectionsFromPrompts, useQuickList, useQuickSave } from "./quick-ui";
+import { isTemplate, quickChanges, quickCorrections, quickCorrectionsFromPrompts, useQuickList, useQuickSave } from "./quick-changes";
 import { quickRef } from "../shared/quick";
 import { errorText } from "./board-selectors";
 import { itemKey } from "./ui";

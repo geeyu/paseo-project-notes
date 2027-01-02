@@ -224,16 +224,12 @@ CREATE TABLE IF NOT EXISTS design_records (
   id TEXT PRIMARY KEY,
   design_key TEXT NOT NULL,
   slug TEXT,
-  pool_id TEXT,
-  note_id TEXT,
   archived INTEGER,
   dismissed_needs_you_at TEXT,
-  workflow_state TEXT,
   updated_at TEXT NOT NULL
 );
 
 CREATE INDEX IF NOT EXISTS idx_design_records_key ON design_records(design_key);
-CREATE INDEX IF NOT EXISTS idx_design_records_pool ON design_records(pool_id) WHERE pool_id IS NOT NULL;
 
 CREATE TABLE IF NOT EXISTS design_folders (
   folder_key TEXT PRIMARY KEY,

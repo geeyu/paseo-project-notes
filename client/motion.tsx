@@ -10,18 +10,22 @@ import { useForeground } from "./use-foreground";
  * system asks for reduced motion. One-shot effects (flash) run only when something changes.
  */
 const web = isWeb();
+const identityEase = (value: number) => value;
 // Stable easing functions: a new function per render would restart native loops.
-const easeOut = Easing.out(Easing.quad), easeSine = Easing.inOut(Easing.sin);
+const easeOut = typeof Easing?.out === "function" ? Easing.out(Easing.quad) : identityEase;
+const easeSine = typeof Easing?.inOut === "function" ? Easing.inOut(Easing.sin) : identityEase;
 const loop = { animationIterationCount: "infinite" };
+const createStyles = <T extends Record<string, unknown>>(styles: T): T =>
+  typeof StyleSheet?.create === "function" ? StyleSheet.create(styles as never) as T : styles;
 // react-native-web compiles `animationKeyframes` only inside StyleSheet.create.
-const css = (web ? StyleSheet.create({
+const css = (web ? createStyles({
   ping: { ...loop, animationKeyframes: [{ "0%": { transform: "scale(1)", opacity: 0.6 }, "75%": { transform: "scale(2.3)", opacity: 0 }, "100%": { transform: "scale(2.3)", opacity: 0 } }], animationDuration: "1.7s", animationTimingFunction: "cubic-bezier(0, 0, 0.2, 1)" },
   breathe: { ...loop, animationKeyframes: [{ "0%": { opacity: 1 }, "50%": { opacity: 0.3 }, "100%": { opacity: 1 } }], animationDuration: "2.2s", animationTimingFunction: "ease-in-out" },
   flash: { animationKeyframes: [{ "0%": { opacity: 1 }, "100%": { opacity: 0 } }], animationDuration: "1.8s", animationTimingFunction: "ease-out", animationFillMode: "forwards" },
   paused: { animationPlayState: "paused" },
-} as never) : {}) as Record<"ping" | "breathe" | "flash" | "paused", StyleProp<ViewStyle>>;
+}) : {}) as Record<"ping" | "breathe" | "flash" | "paused", StyleProp<ViewStyle>>;
 // Spelled out: React Native 0.86 (the Paseo 0.13 phone app) removed StyleSheet.absoluteFillObject, and spreading it gave nothing.
-const shared = StyleSheet.create({ overlay: { position: "absolute", top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" } });
+const shared = createStyles({ overlay: { position: "absolute" as const, top: 0, right: 0, bottom: 0, left: 0, pointerEvents: "none" as const } });
 
 // One system subscription shared by every animated mark: a long list would otherwise add a listener per row.
 let reduced = false;

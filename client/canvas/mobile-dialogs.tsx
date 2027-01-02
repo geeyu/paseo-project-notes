@@ -2,6 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon } from "@getpaseo/plugin/client/ui";
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import type { BoardItem } from "../../shared/board";
 import {
   deriveVersionTree,
   type ArtboardLayout,
@@ -14,10 +15,19 @@ import {
 import type { ArtboardView, RunDesignGateOutput } from "../../shared/canvas/rpc";
 import { groupRevisionRounds } from "../../shared/canvas/view";
 import { deriveConfirmPresentation, flattenVersionTreeRows, type WorkflowConfirmKind } from "../../shared/canvas/workflow-presenter";
-import { fontSize, radius, space, toneColor } from "../kit";
+import type { Pool } from "../../shared/taxonomy";
+import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
+import { queryKeys, usePluginQueryClient } from "../queries/keys";
+import {
+  canvasReadDashboardRpc,
+  canvasReadPoolsRpc,
+  canvasUpdateDesignMetaRpc,
+  invalidateCanvasMetaQueries,
+  readCachedDashboard,
+} from "./desktop-meta-rpc";
 import { MobileOverlay } from "./mobile-drawer";
 import { CanvasBaselineCardBody, CanvasConfirmBody, CanvasGateIssueRow, CanvasGateSummaryHeader } from "./shared-views";
-import { describeError } from "./types";
+import { describeError, type CallRpc } from "./types";
 import { formatShortTime } from "./use-design-workflow";
 
 export {
@@ -411,22 +421,434 @@ export function MobileAddArtboardDialog({ open, theme, t, busy, onClose, onSubmi
         <TextInput testID="mobile-add-artboard-title" accessibilityLabel={t("addArtboardTitlePlaceholder")} placeholder={t("addArtboardTitlePlaceholder")} placeholderTextColor={c.foregroundMuted}
           value={title} editable={!busy} onChangeText={setTitle} onSubmitEditing={submit}
           style={{ minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }} />
-        <View style={{ flexDirection: "row", gap: space.xs }}>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
           {([
             ["fixed", "mobile-add-artboard-preset-mobile", `${t("demoMobile")} (390px)`],
+            ["diagram", "mobile-add-artboard-preset-diagram", `${t("mobilePresetDiagram")} (1200px)`],
             ["flow", "mobile-add-artboard-preset-desktop", `${t("demoDesktop")} (1440px)`],
           ] as const).map(([id, testID, label]) => {
             const on = layout === id;
             return btn(
               label,
               () => setLayout(id),
-              { flex: 1, minHeight: 42, paddingHorizontal: space.sm, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
+              { flexGrow: 1, minWidth: 100, minHeight: 44, paddingHorizontal: space.sm, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
               txt(label, on ? acT : c.foreground, fontSize.small, on ? "600" : "500", undefined, 1),
               { key: id, testID, disabled: busy, selected: on },
             );
           })}
         </View>
       </View>
+    </MobileOverlay>
+  );
+}
+
+const MOBILE_BOARD_WIDTH_PRESETS = [390, 768, 1200, 1440] as const;
+
+export interface MobileEditArtboardDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  artboard: Pick<ArtboardView, "id" | "title" | "width"> | null;
+  canDelete: boolean;
+  busy: boolean;
+  onClose(): void;
+  onSubmit(input: { artboardId: string; title: string; width?: number }): Promise<boolean> | boolean | void;
+  onRequestDelete?(artboard: Pick<ArtboardView, "id" | "title">): void;
+}
+
+export function MobileEditArtboardDialog({
+  open,
+  theme,
+  t,
+  artboard,
+  canDelete,
+  busy,
+  onClose,
+  onSubmit,
+  onRequestDelete,
+}: MobileEditArtboardDialogProps) {
+  const { colors: c } = theme;
+  const [title, setTitle] = useState("");
+  const [widthText, setWidthText] = useState("");
+  useEffect(() => {
+    if (open && artboard) {
+      setTitle(artboard.title);
+      setWidthText(artboard.width ? String(artboard.width) : "");
+    }
+  }, [open, artboard]);
+
+  const [acT, acS, acL] = tn(theme, "accent");
+  const parsedW = Number(widthText);
+  const widthValid = !widthText.trim() || (Number.isFinite(parsedW) && parsedW >= 280 && parsedW <= 2560);
+  const canSubmit = Boolean(artboard && title.trim() && widthValid);
+  const submit = () => {
+    if (!artboard || !canSubmit || busy) return;
+    void onSubmit({
+      artboardId: artboard.id,
+      title: title.trim(),
+      ...(widthText.trim() && Number.isFinite(parsedW) ? { width: Math.round(parsedW) } : {}),
+    });
+  };
+  const inp = {
+    minHeight: 44,
+    paddingHorizontal: space.md,
+    borderRadius: radius.md,
+    borderWidth: 1,
+    borderColor: c.border,
+    backgroundColor: c.surface1,
+    color: c.foreground,
+    fontSize: 16,
+  };
+
+  return (
+    <MobileOverlay
+      open={open && Boolean(artboard)}
+      theme={theme}
+      title={t("mobileEditArtboard")}
+      closeLabel={t("close")}
+      dismissible={!busy}
+      onClose={onClose}
+      placement="center"
+      zIndex={55}
+      footer={
+        <>
+          {canDelete && artboard && onRequestDelete ? btn(
+            t("deleteArtboard"),
+            () => onRequestDelete({ id: artboard.id, title: artboard.title }),
+            { ...BTN, marginRight: "auto", borderWidth: 1, borderColor: c.border },
+            txt(t("deleteArtboard"), c.statusDanger, fontSize.small, "600"),
+            { testID: "mobile-edit-artboard-delete-btn", disabled: busy },
+          ) : null}
+          {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
+          {btn(
+            t("save"),
+            submit,
+            { ...BTN, backgroundColor: c.accent, opacity: busy || !canSubmit ? 0.5 : 1 },
+            busy ? <ActivityIndicator size="small" color={c.accentForeground} /> : txt(t("save"), c.accentForeground, fontSize.small, "600"),
+            { testID: "mobile-edit-artboard-submit", disabled: busy || !canSubmit },
+          )}
+        </>
+      }
+    >
+      <View style={{ gap: space.sm }}>
+        <TextInput
+          testID="mobile-edit-artboard-title"
+          accessibilityLabel={t("renameArtboard")}
+          placeholder={t("addArtboardTitlePlaceholder")}
+          placeholderTextColor={c.foregroundMuted}
+          value={title}
+          editable={!busy}
+          onChangeText={setTitle}
+          onSubmitEditing={submit}
+          style={inp}
+        />
+        <Text style={{ color: c.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>{t("artboardWidthLabel")}</Text>
+        <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+          {MOBILE_BOARD_WIDTH_PRESETS.map((w) => {
+            const on = widthText === String(w);
+            return btn(
+              `${w}px`,
+              () => setWidthText(String(w)),
+              { minHeight: 44, minWidth: 68, paddingHorizontal: space.sm, alignItems: "center", justifyContent: "center", borderRadius: radius.md, borderWidth: 1, borderColor: on ? acL : c.border, backgroundColor: on ? acS : c.surface1 },
+              <SingleLineText style={{ color: on ? acT : c.foreground, fontSize: fontSize.small, fontWeight: on ? "600" : "500" }}>{`${w}px`}</SingleLineText>,
+              { key: String(w), testID: `mobile-edit-artboard-width-${w}`, disabled: busy, selected: on },
+            );
+          })}
+        </View>
+        <TextInput
+          testID="mobile-edit-artboard-width-input"
+          accessibilityLabel={t("artboardWidthLabel")}
+          placeholder="280–2560"
+          placeholderTextColor={c.foregroundMuted}
+          keyboardType="numeric"
+          value={widthText}
+          editable={!busy}
+          onChangeText={(next) => setWidthText(next.replace(/[^0-9]/g, ""))}
+          onSubmitEditing={submit}
+          style={{ ...inp, borderColor: widthValid ? c.border : c.statusDanger }}
+        />
+      </View>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileDeleteArtboardConfirmDialogProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  artboard: Pick<ArtboardView, "id" | "title"> | null;
+  busy: boolean;
+  onClose(): void;
+  onConfirm(artboardId: string): Promise<boolean> | boolean | void;
+}
+
+export function MobileDeleteArtboardConfirmDialog({
+  open,
+  theme,
+  t,
+  artboard,
+  busy,
+  onClose,
+  onConfirm,
+}: MobileDeleteArtboardConfirmDialogProps) {
+  const { colors: c } = theme;
+  return (
+    <MobileOverlay
+      open={open && Boolean(artboard)}
+      theme={theme}
+      title={t("deleteArtboard")}
+      closeLabel={t("close")}
+      dismissible={!busy}
+      onClose={onClose}
+      placement="center"
+      zIndex={60}
+      footer={
+        <>
+          {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: busy })}
+          {btn(
+            t("confirmDelete"),
+            () => { if (artboard && !busy) void onConfirm(artboard.id); },
+            { ...BTN, backgroundColor: c.statusDanger, opacity: busy ? 0.5 : 1 },
+            busy ? <ActivityIndicator size="small" color={c.accentForeground} /> : txt(t("confirmDelete"), c.accentForeground, fontSize.small, "600"),
+            { testID: "mobile-delete-artboard-confirm-btn", disabled: busy },
+          )}
+        </>
+      }
+    >
+      <Text style={{ color: c.foregroundMuted, fontSize: fontSize.small, lineHeight: 20 }}>
+        {artboard ? t("deleteArtboardConfirm", { title: artboard.title }) : ""}
+      </Text>
+    </MobileOverlay>
+  );
+}
+
+export interface MobileMetaLinksSavedPayload {
+  poolId: string | null;
+  poolName: string | null;
+  taskIds: string[];
+  taskLabels: string[];
+}
+
+export interface MobileMetaLinksSheetProps {
+  open: boolean;
+  theme: PluginTheme;
+  t: Translate;
+  hostId: string;
+  designKey: string;
+  slug: string;
+  currentPoolId: string | null;
+  currentTaskIds: readonly string[];
+  callRpc: CallRpc;
+  onClose(): void;
+  onSaved(payload: MobileMetaLinksSavedPayload): void;
+}
+
+function extractMobileActiveTasks(dashboard: unknown): BoardItem[] {
+  if (!dashboard || typeof dashboard !== "object" || !("boards" in dashboard) || !Array.isArray(dashboard.boards)) return [];
+  const list: BoardItem[] = [];
+  for (const board of dashboard.boards) {
+    if (!board || typeof board !== "object" || !("items" in board) || !Array.isArray(board.items)) continue;
+    for (const raw of board.items) {
+      if (!raw || typeof raw !== "object") continue;
+      const item = raw as Partial<BoardItem>;
+      if (typeof item.id !== "string" || typeof item.title !== "string" || item.deletedAt != null || item.kind === "prompt") continue;
+      list.push(item as BoardItem);
+    }
+  }
+  return list.sort((a, b) => (b.updatedAt ?? "").localeCompare(a.updatedAt ?? ""));
+}
+
+export function MobileMetaLinksSheet({
+  open,
+  theme,
+  t,
+  hostId,
+  designKey,
+  slug,
+  currentPoolId,
+  currentTaskIds,
+  callRpc,
+  onClose,
+  onSaved,
+}: MobileMetaLinksSheetProps) {
+  const { colors: c } = theme;
+  const queryClient = usePluginQueryClient();
+  const [pools, setPools] = useState<Pool[]>([]);
+  const [tasks, setTasks] = useState<BoardItem[]>([]);
+  const [loading, setLoading] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [draftPoolId, setDraftPoolId] = useState<string | null>(currentPoolId);
+  const [draftTaskIds, setDraftTaskIds] = useState<string[]>([...currentTaskIds]);
+  const [taskQuery, setTaskQuery] = useState("");
+  const mountedRef = useRef(true);
+  const wasOpenRef = useRef(false);
+  const latestInitialRef = useRef({ currentPoolId, currentTaskIds });
+  latestInitialRef.current = { currentPoolId, currentTaskIds };
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
+
+  useEffect(() => {
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!opening) return;
+    setDraftPoolId(latestInitialRef.current.currentPoolId);
+    setDraftTaskIds([...latestInitialRef.current.currentTaskIds]);
+    setTaskQuery("");
+    setError(null);
+    let alive = true;
+    setLoading(true);
+    const cachedTax = queryClient.getQueryData<{ pools?: Pool[] }>(queryKeys.taxonomy(hostId));
+    const cachedTasks = extractMobileActiveTasks(readCachedDashboard(queryClient, hostId));
+    if (cachedTax?.pools) setPools(cachedTax.pools);
+    if (cachedTasks.length > 0) setTasks(cachedTasks);
+    void Promise.all([
+      callRpc(canvasReadPoolsRpc, {}).catch(() => null),
+      callRpc(canvasReadDashboardRpc, {}).catch(() => null),
+    ]).then(([taxRes, dashRes]) => {
+      if (!alive) return;
+      if (taxRes && typeof taxRes === "object" && "pools" in taxRes && Array.isArray((taxRes as { pools?: Pool[] }).pools)) {
+        setPools((taxRes as { pools: Pool[] }).pools);
+      }
+      const nextTasks = extractMobileActiveTasks(dashRes);
+      if (nextTasks.length > 0 || !cachedTasks.length) setTasks(nextTasks);
+    }).finally(() => {
+      if (alive) setLoading(false);
+    });
+    return () => { alive = false; };
+  }, [callRpc, hostId, open, queryClient]);
+
+  const filteredTasks = useMemo(() => {
+    const q = taskQuery.trim().toLowerCase();
+    return q ? tasks.filter((item) => item.title.toLowerCase().includes(q)) : tasks;
+  }, [taskQuery, tasks]);
+
+  const [acT, acS, acL] = tn(theme, "accent");
+  const accentMark = toneColor(theme, "accent", "mark");
+  const toggleTask = (id: string) =>
+    setDraftTaskIds((prev) => (prev.includes(id) ? prev.filter((item) => item !== id) : [...prev, id]));
+
+  const handleSave = () => {
+    if (saving || !slug) return;
+    setSaving(true);
+    setError(null);
+    void callRpc(canvasUpdateDesignMetaRpc, {
+      key: designKey,
+      slug,
+      poolId: draftPoolId,
+      taskIds: draftTaskIds,
+      noteId: draftTaskIds[0] ?? null,
+    })
+      .then(() => invalidateCanvasMetaQueries(queryClient, hostId, true))
+      .then(() => {
+        if (!mountedRef.current) return;
+        const poolName = draftPoolId ? (pools.find((p) => p.id === draftPoolId)?.name ?? null) : null;
+        const taskTitleById = new Map(tasks.map((item) => [item.id, item.title]));
+        onSaved({
+          poolId: draftPoolId,
+          poolName,
+          taskIds: draftTaskIds,
+          taskLabels: draftTaskIds.map((id) => taskTitleById.get(id) ?? id),
+        });
+        onClose();
+      })
+      .catch((failure) => {
+        if (mountedRef.current) setError(t("actionFailed", { error: describeError(failure) }));
+      })
+      .finally(() => {
+        if (mountedRef.current) setSaving(false);
+      });
+  };
+
+  const poolItems: Array<{ id: string | null; label: string; testID: string }> = [
+    { id: null, label: t("metaUnassigned"), testID: "mobile-meta-links-pool-none" },
+    ...pools.map((p) => ({ id: p.id, label: p.name, testID: `mobile-meta-links-pool-${p.id}` })),
+  ];
+  const taskRows: Array<{ id: string | null; label: string; testID: string; picked: boolean }> = [
+    { id: null, label: t("metaNoTasks"), testID: "mobile-meta-links-task-none", picked: draftTaskIds.length === 0 },
+    ...filteredTasks.map((item) => ({
+      id: item.id,
+      label: item.title,
+      testID: `mobile-meta-links-task-${item.id}`,
+      picked: draftTaskIds.includes(item.id),
+    })),
+  ];
+
+  return (
+    <MobileOverlay
+      open={open}
+      theme={theme}
+      title={t("metaLinksTitle")}
+      closeLabel={t("close")}
+      dismissible={!saving}
+      onClose={onClose}
+      placement="sheet"
+      zIndex={55}
+      footer={
+        <>
+          {btn(t("cancel"), onClose, { ...BTN, borderWidth: 1, borderColor: c.border }, txt(t("cancel"), c.foregroundMuted), { disabled: saving })}
+          {btn(
+            t("save"),
+            handleSave,
+            { ...BTN, backgroundColor: c.accent, opacity: saving ? 0.5 : 1 },
+            saving ? <ActivityIndicator size="small" color={c.accentForeground} /> : txt(t("save"), c.accentForeground, fontSize.small, "600"),
+            { testID: "mobile-meta-links-save-btn", disabled: saving },
+          )}
+        </>
+      }
+    >
+      {error ? <Text style={{ color: c.statusDanger, fontSize: fontSize.small }}>{error}</Text> : null}
+      <ScrollView style={{ flexShrink: 1 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ gap: space.md, paddingBottom: space.xs }}>
+        <View style={{ gap: space.xs }}>
+          {txt(t("metaProjectLabel"), c.foregroundMuted, fontSize.meta, "600")}
+          <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+            {poolItems.map((item) => {
+              const selected = draftPoolId === item.id;
+              return btn(
+                item.label,
+                () => setDraftPoolId(item.id),
+                { minHeight: 44, paddingHorizontal: space.md, justifyContent: "center", borderRadius: radius.full, borderWidth: 1, borderColor: selected ? acL : c.border, backgroundColor: selected ? acS : c.surface1 },
+                <SingleLineText style={{ color: selected ? acT : c.foreground, fontSize: fontSize.small, fontWeight: selected ? "600" : "500" }}>{item.label}</SingleLineText>,
+                { key: item.testID, testID: item.testID, disabled: saving, selected },
+              );
+            })}
+          </View>
+        </View>
+        <View style={{ gap: space.xs }}>
+          {txt(t("metaTasksLabel"), c.foregroundMuted, fontSize.meta, "600")}
+          {tasks.length > 5 ? (
+            <TextInput
+              testID="mobile-meta-links-task-search"
+              accessibilityLabel={t("sidebarSearchPlaceholder")}
+              placeholder={t("sidebarSearchPlaceholder")}
+              placeholderTextColor={c.foregroundMuted}
+              value={taskQuery}
+              editable={!saving}
+              onChangeText={setTaskQuery}
+              style={{ minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, color: c.foreground, fontSize: 16 }}
+            />
+          ) : null}
+          {loading && tasks.length === 0 ? txt(t("loading"), c.foregroundMuted, fontSize.meta) : null}
+          {taskRows.map((row) =>
+            btn(
+              row.label,
+              () => (row.id === null ? setDraftTaskIds([]) : toggleTask(row.id)),
+              { flexDirection: "row", alignItems: "center", gap: space.sm, minHeight: 44, paddingHorizontal: space.md, borderRadius: radius.md, borderWidth: 1, borderColor: row.picked ? acL : c.border, backgroundColor: row.picked ? acS : c.surface1 },
+              <>
+                <Icon name={row.picked ? "CheckSquare" : "Square"} size={15} color={row.picked ? accentMark : c.foregroundMuted} />
+                <Text numberOfLines={1} style={{ flex: 1, minWidth: 0, color: c.foreground, fontSize: fontSize.small }}>{row.label}</Text>
+              </>,
+              { key: row.testID, testID: row.testID, disabled: saving, selected: row.picked },
+            ),
+          )}
+        </View>
+      </ScrollView>
     </MobileOverlay>
   );
 }

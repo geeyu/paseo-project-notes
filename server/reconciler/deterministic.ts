@@ -172,143 +172,10 @@ export const workspaceActiveCodingTaskRule: ReconcileRule<WorkspaceReconcileCont
   },
 };
 
-/**
- * @deprecated Detached from default workspace rules per AC-G1 / AC-G4: approved designs remain
- * in `approved` until the human decides otherwise and are never silently mutated to `implementing`.
- */
-export const workspaceApprovedDesignImplementingRule: ReconcileRule<WorkspaceReconcileContext> = {
-  id: "workspace-approved-design-implementing",
-  async apply(ctx): Promise<ReconcileAction[]> {
-    if (!ctx.hasWork) return [];
-    const actions: ReconcileAction[] = [];
-    for (const design of ctx.probe.linkedDesigns) {
-      if (design.workflow.state !== "approved" || design.workflow.userLockedState) continue;
-      const reason = t("reconciler.workspaceCodingImplementing", { count: ctx.probe.git?.changedFiles ?? 0 });
-      if (!ctx.dryRun) {
-        const res = await canvasStore.reconcileDesignWorkflow(
-          design.dir, design.slug,
-          { targetState: "implementing", actor: "reconciler", reason, evidence: { ...(ctx.probe.git?.headCommit ? { commit: ctx.probe.git.headCommit } : {}), filesChanged: ctx.probe.git?.changedFiles ?? 0 } },
-          ctx.nowIso, design.key, ctx.env,
-        ).catch(() => null);
-        if (!res?.changed) continue;
-        design.workflow = res.workflow;
-        ctx.runOutcome.designTransitions.push({ workspaceId: `pn:key:${design.key}`, slug: design.slug, title: design.title, from: "approved", to: "implementing", undoable: true });
-      }
-      actions.push({ entity: "design", id: design.designId, title: design.title, action: "transitioned", from: "approved", to: "implementing", reason, applied: !ctx.dryRun });
-    }
-    return actions;
-  },
-};
-
 export const createDefaultWorkspaceReconcileRules = (): ReconcileRule<WorkspaceReconcileContext>[] =>
   [workspaceActiveCodingTaskRule];
 
-/**
- * @deprecated Retired per AC-G1 / AC-G4: designs are standalone assets whose lifecycle is controlled
- * by the human (`drafting` / `in_review` / `approved` + manual `archived`). The reconciler never
- * auto-transitions designs to `delivered` or auto-converges remaining open decisions.
- */
-export const designDeliveryConvergenceRule: ReconcileRule<StockReconcileContext> = {
-  id: "design-delivery-convergence",
-  apply(): ReconcileAction[] {
-    return [];
-  },
-};
-
-/**
- * @deprecated Detached from default stock rules per AC-G1 / AC-G4: the reconciler must never
- * silently resolve open design decisions on the user's behalf.
- */
-export const designOpenDecisionConvergenceRule: ReconcileRule<StockReconcileContext> = {
-  id: "design-open-decision-convergence",
-  async apply(ctx): Promise<ReconcileAction[]> {
-    const actions: ReconcileAction[] = [];
-    for (const { entry, ref, cached, wf } of unlockedStockDesigns(ctx, true)) {
-      if (wf.state !== "approved" && wf.state !== "delivered") continue;
-      const open = wf.decisions.filter(d => d.status === "open"), autoOpen = open.filter(d => d.actor !== "user");
-      if (autoOpen.length === 0) continue;
-      const reason = wf.state === "delivered" ? t("reconciler.convergeDeliveredReason") : t("reconciler.convergeApprovedReason");
-      if (!ctx.dryRun) {
-        const res = await applyStockDesignReconcile(ctx, entry, ref, cached, {
-          actor: "reconciler", reason,
-          decisionUpdates: autoOpen.map(d => {
-            const rec = d.options.find(o => o.recommended);
-            return {
-              decisionId: d.id, status: "resolved" as const, chosenOptionId: rec?.id ?? d.options[0]?.id ?? null,
-              resolutionNote: rec ? t("reconciler.convergeResolutionAdoptedRecommended", { reason, label: rec.label }) : reason,
-            };
-          }),
-        });
-        if (!res) continue;
-      }
-      actions.push({ entity: "decision", id: ref, title: entry.title, action: "converged", from: `${autoOpen.length} open`, to: `${open.length - autoOpen.length} open`, reason, applied: !ctx.dryRun });
-    }
-    return actions;
-  },
-};
-
-/**
- * @deprecated Detached from default stock rules per AC-G1 / AC-G4: designs stay on the 3-state
- * human-controlled lifecycle and are never silently mutated from `approved` to `implementing`.
- */
-export const designImplementingSyncRule: ReconcileRule<StockReconcileContext> = {
-  id: "design-implementing-sync",
-  async apply(ctx): Promise<ReconcileAction[]> {
-    const actions: ReconcileAction[] = [];
-    for (const { entry, ref, cached, wf } of unlockedStockDesigns(ctx, true)) {
-      if (wf.state !== "approved") continue;
-      const doingTask = resolveLinkedTasksForDesign(ctx, entry, ref).find(task => task.status === "doing");
-      if (!doingTask) continue;
-      const reason = t("reconciler.linkedTaskDoingReason", { title: doingTask.title });
-      if (!ctx.dryRun) {
-        const res = await applyStockDesignReconcile(ctx, entry, ref, cached, { targetState: "implementing", actor: "reconciler", reason, evidence: { taskId: doingTask.id } });
-        if (!res) continue;
-      }
-      actions.push({ entity: "design", id: ref, title: entry.title, action: "transitioned", from: "approved", to: "implementing", reason, applied: !ctx.dryRun });
-    }
-    return actions;
-  },
-};
-
-export const taskDeliveredCompletionRule: ReconcileRule<StockReconcileContext> = {
-  id: "task-delivered-completion",
-  async apply(ctx): Promise<ReconcileAction[]> {
-    const actions: ReconcileAction[] = [];
-    for (const task of ctx.allTasks) {
-      const tr = transitionTaskState(task.status, toReconcilerTaskEvent("done"), { lockedFields: task.lockedFields });
-      if (!tr.allowed || !tr.changed || !TASK_TRANSITION_TABLE[tr.from].COMPLETE) continue;
-      const designLinks = ctx.linkIndex.designsByTask.get(task.id) ?? [];
-      if (!designLinks.length) continue;
-
-      let allDelivered = true, verified = false;
-      for (const link of designLinks) {
-        let entryState = ctx.designStateCache.get(link.designId);
-        if (!entryState) {
-          const parsed = parseDesignRef(link.designId);
-          if (!parsed) { allDelivered = false; break; }
-          entryState = await loadDesignStateWithProof(ctx.root, parsed.key, parsed.slug, ctx.guard);
-          ctx.designStateCache.set(link.designId, entryState);
-        }
-        const { state, proof } = entryState;
-        if (!state || state.workflow.state !== "delivered") { allDelivered = false; break; }
-        if (proof.passed || state.workflow.delivery?.commit) verified = true;
-      }
-      if (!allDelivered || !verified) continue;
-
-      const reason = t("reconciler.allDesignsDeliveredReason");
-      if (!ctx.dryRun) {
-        const ok = await writeReconcilerTaskStatus(ctx.deps, task, tr.from, tr.to, reason, ctx.nowIso, { requestPrefix: "reconcile-task", paseo: ctx.paseo });
-        if (!ok) continue;
-        for (const wsId of ctx.linkIndex.spacesByTask.get(task.id) ?? []) ctx.touchedWorkspaces.add(wsId);
-      }
-      actions.push({ entity: "task", id: task.id, title: task.title, action: "transitioned", from: tr.from, to: tr.to, reason, applied: !ctx.dryRun });
-    }
-    return actions;
-  },
-};
-
-export const createDefaultStockReconcileRules = (): ReconcileRule<StockReconcileContext>[] =>
-  [taskDeliveredCompletionRule];
+export const createDefaultStockReconcileRules = (): ReconcileRule<StockReconcileContext>[] => [];
 
 export class DeterministicRules {
   private readonly workspaceRules: readonly ReconcileRule<WorkspaceReconcileContext>[];
@@ -323,7 +190,7 @@ export class DeterministicRules {
 
   evaluateSignalGate(probe: WorkspaceProbe, isManual: boolean, trigger?: string, allowAutoLlm = false): SignalGateEvaluation {
     const hasActiveTasks = probe.linkedTasks.some(task => task.status !== "done");
-    const hasOpenDesigns = probe.linkedDesigns.some(d => d.workflow.state !== "delivered" || d.workflow.decisions.some(dec => dec.status === "open"));
+    const hasOpenDesigns = probe.linkedDesigns.some(d => d.workflow.state !== "approved" || d.workflow.decisions.some(dec => dec.status === "open"));
     const hasWork = Boolean(probe.git && (probe.git.changedFiles >= 1 || probe.commitChanged));
     const hasCodeChange = Boolean(probe.git && (probe.git.changedFiles >= 2 || probe.commitChanged));
     const latestUser = [...probe.excerpts].reverse().find(e => e.role === "user")?.text ?? "";

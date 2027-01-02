@@ -445,7 +445,8 @@ describe("NotesSurface actions", () => {
     await press(root, "上线检查");
     await press(root, "更多"); await press(root, "移入回收站");
     expect(writes().at(-1)!.input.operation).toEqual({ type: "delete", id: itemId, expectedRevision: 1 });
-    expect(host.toasts).toEqual(["已移入回收站"]);
+    expect(texts(root)).toContain("已移入回收站");
+    expect(host.toasts).toEqual([]);
     expect(pressables(root, "移入回收站")).toHaveLength(0);
     expect(pressables(root, "上线检查")).toHaveLength(0);
     await press(root, "更多操作");

@@ -4,6 +4,7 @@ import { bootTranslations, BOOT_RESOURCES } from "./boot-translations";
 import {
   bindTranslator,
   clearTextSource,
+  clearTranslatorLayers,
   createTranslator,
   FALLBACK_LANGUAGE,
   lookup,
@@ -12,6 +13,7 @@ import {
   readyText,
   refreshText,
   setTextSource,
+  SHARED_CORE_TEXT_SOURCE,
   SOURCE_LANGUAGE,
   t,
   translator,
@@ -58,6 +60,9 @@ export function createSdkTranslator(
   return {
     language,
     hash: `sdk:${language}`,
+    has(id) {
+      return lookup(enCatalog, id) !== undefined;
+    },
     t(id, params) {
       if (lookup(enCatalog, id) === undefined) return id;
       const clean = sanitizeParams(params);
@@ -80,12 +85,13 @@ let activeClientTextSource: ClientI18n | null = null;
 /** Exposes the active TextSource so nested lazy chunks (e.g. design-chunk) stay synchronized on language switches. */
 export function currentTextSource(): TextSource {
   return {
+    [SHARED_CORE_TEXT_SOURCE]: true,
     ready: () => activeClientTextSource?.ready() ?? readyText(),
     translator,
-    subscribe: onTextChange,
+    subscribe: listener => (activeClientTextSource ? activeClientTextSource.subscribe(listener) : onTextChange(listener)),
     refresh: () => activeClientTextSource?.refresh() ?? refreshText(),
     locale: () => activeClientTextSource?.locale?.() ?? translator().language,
-  };
+  } as TextSource;
 }
 
 /** Initializes client i18n directly from Paseo 0.22 `client.i18n` + `bootTranslations`. */
@@ -141,6 +147,7 @@ export function createClientI18n(
   }
 
   const store: ClientI18n = {
+    [SHARED_CORE_TEXT_SOURCE]: true,
     ready: () => Promise.resolve(),
     isReady: () => true,
     translator: () => current,
@@ -175,9 +182,10 @@ export function createClientI18n(
       if (activeLocaleSync === syncLocale) activeLocaleSync = null;
       if (activeClientTextSource === store) activeClientTextSource = null;
       listeners.clear();
+      clearTranslatorLayers();
       clearTextSource(store);
     },
-  };
+  } as ClientI18n;
   activeClientTextSource = store;
   setTextSource(store);
   return store;

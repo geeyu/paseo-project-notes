@@ -50,6 +50,8 @@ export interface DesktopPresentProps {
   registerStageEscape?(handler: (() => boolean) | null): void;
   /** Opens the workspace command palette when triggered from inside a slide iframe. */
   onOpenCommandPalette?(): void;
+  /** Optional top-level Escape delegate passed across lazy chunk boundaries. */
+  handleTopEscape?(): boolean;
 }
 
 const PRESENT_WINDOW_RADIUS = 2;
@@ -190,9 +192,10 @@ export function DesktopPresent({
   registerLightboxClose,
   registerStageEscape,
   onOpenCommandPalette,
+  handleTopEscape: handleTopEscapeProp,
 }: DesktopPresentProps) {
   const uiCtx = useOptionalCanvasUi();
-  const handleTopEscape = uiCtx?.desktop?.handleTopEscape;
+  const handleTopEscape = handleTopEscapeProp ?? uiCtx?.desktop?.handleTopEscape;
   const { colors } = theme;
   const muted = colors.foregroundMuted;
   const canAnnotate = !readOnly && Boolean(onAddComment);

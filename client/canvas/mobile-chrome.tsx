@@ -12,12 +12,16 @@ import {
   MobileCommentDialog,
   MobileCommentDraftOverlay,
   MobileConfirmDialog,
+  MobileDeleteArtboardConfirmDialog,
+  MobileEditArtboardDialog,
   MobileEditContentDialog,
   MobileGateResultDialog,
   MobileHistoryDialog,
+  MobileMetaLinksSheet,
   MobilePendingCommentsSheet,
   type MobileArtboardSourceResult,
   type MobileEditContentInput,
+  type MobileMetaLinksSavedPayload,
 } from "./mobile-dialogs";
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
 import type { MobileCanvasMode } from "./mobile-overview";
@@ -61,6 +65,8 @@ export interface BuildMobileMoreActionsParams {
   gateResult: RunDesignGateOutput | null;
   hasManifest: boolean;
   isReadOnly: boolean;
+  isBaseReadOnly?: boolean;
+  artboardCount?: number;
   workflow: DesignWorkflowFile | undefined;
   starter: boolean;
   actionBusy: string | null;
@@ -84,6 +90,9 @@ export interface BuildMobileMoreActionsParams {
   isArchived?: boolean;
   onOpenAddArtboard?(): void;
   onOpenEditContent?(): void;
+  onOpenEditArtboard?(): void;
+  onOpenDeleteArtboard?(): void;
+  onOpenMetaLinks?(): void;
   onToggleArchive?(): void;
   onSwitchDesign?(): void;
   onRenameDesign?(): void;
@@ -174,7 +183,7 @@ export function buildMobileMoreActions(p: BuildMobileMoreActionsParams): MobileM
   if (
     !isReadOnly
     && hasManifest
-    && (workflow?.state === "in_review" || workflow?.state === "approved" || workflow?.state === "implementing" || workflow?.state === "delivered")
+    && (workflow?.state === "in_review" || workflow?.state === "approved")
     && p.onBackToDraft
   ) {
     push(R, "back-to-draft", t("statusBackToDraft"), "RotateCcw", p.onBackToDraft, { disabled: busy });
@@ -185,9 +194,18 @@ export function buildMobileMoreActions(p: BuildMobileMoreActionsParams): MobileM
   if (p.onOpenEditContent && !isReadOnly && hasManifest && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image") {
     push(M, "edit-artboard-content", t("editArtboardContent"), "FileText", p.onOpenEditContent, { disabled: busy });
   }
+  if (p.onOpenEditArtboard && !isReadOnly && hasManifest && mode?.kind === "artboard" && activeBoard) {
+    push(M, "edit-artboard", t("mobileEditArtboard"), "Pencil", p.onOpenEditArtboard, { disabled: busy });
+  }
+  if (p.onOpenDeleteArtboard && !isReadOnly && hasManifest && mode?.kind === "artboard" && activeBoard && (p.artboardCount ?? 0) > 1) {
+    push(M, "delete-artboard", t("deleteArtboard"), "Trash2", p.onOpenDeleteArtboard, { tone: "danger", disabled: busy });
+  }
   if (p.onOpenAddArtboard && !isReadOnly && hasManifest) push(M, "add-artboard", t("mobileAddArtboard"), "PlusSquare", p.onOpenAddArtboard, { disabled: busy });
+  if (p.onOpenMetaLinks && !(p.isBaseReadOnly ?? isReadOnly) && hasManifest) {
+    push(M, "edit-links", t("metaEditLinks"), "Link", p.onOpenMetaLinks, { disabled: busy });
+  }
   if (hasManifest && mode?.kind !== "report") push(M, "publish-demo", t("demoCopyLink"), "Play", p.onDeliverDemo, { disabled: publishing });
-  if (!(mode?.kind === "report" || isReadOnly || workflow?.state === "delivered")) push(M, "publish", t("menuPublish"), "Link", p.onDeliver, { disabled: publishing || !hasManifest });
+  if (!(mode?.kind === "report" || isReadOnly)) push(M, "publish", t("menuPublish"), "Link", p.onDeliver, { disabled: publishing || !hasManifest });
   if (p.onSwitchDesign) push(M, "switch-design", t("menuSwitchDesign"), "Layers", p.onSwitchDesign);
   if (p.onRenameDesign && !isReadOnly) push(M, "rename-design", t("renameDesign"), "Pencil", p.onRenameDesign);
   if (p.onToggleArchive) push(M, "toggle-archive", t(p.isArchived ? "menuUnarchive" : "menuArchive"), p.isArchived ? "ArchiveRestore" : "Archive", p.onToggleArchive, { disabled: busy });
@@ -301,6 +319,23 @@ export function MobileCanvasOverlays({
   onLoadEditContentSource,
   onCloseEditContent,
   onSubmitEditContent,
+  editArtboardBoard = null,
+  editArtboardBusy = false,
+  canDeleteArtboard = false,
+  onEditArtboardFromDrawer,
+  onCloseEditArtboard,
+  onSubmitEditArtboard,
+  onRequestDeleteArtboard,
+  deleteArtboardTarget = null,
+  deleteArtboardBusy = false,
+  onCloseDeleteArtboard,
+  onConfirmDeleteArtboard,
+  metaLinksOpen = false,
+  designKey = "",
+  currentPoolId = null,
+  currentTaskIds = [],
+  onCloseMetaLinks,
+  onSavedMetaLinks,
 }: {
   isBaseReadOnly?: boolean;
   isDirty?: boolean;
@@ -314,6 +349,23 @@ export function MobileCanvasOverlays({
   onLoadEditContentSource?(artboardId: string): Promise<MobileArtboardSourceResult | null>;
   onCloseEditContent?(): void;
   onSubmitEditContent?(input: MobileEditContentInput): Promise<void> | void;
+  editArtboardBoard?: ArtboardView | null;
+  editArtboardBusy?: boolean;
+  canDeleteArtboard?: boolean;
+  onEditArtboardFromDrawer?(artboard: ArtboardView): void;
+  onCloseEditArtboard?(): void;
+  onSubmitEditArtboard?(input: { artboardId: string; title: string; width?: number }): Promise<boolean> | boolean | void;
+  onRequestDeleteArtboard?(artboard: Pick<ArtboardView, "id" | "title">): void;
+  deleteArtboardTarget?: Pick<ArtboardView, "id" | "title"> | null;
+  deleteArtboardBusy?: boolean;
+  onCloseDeleteArtboard?(): void;
+  onConfirmDeleteArtboard?(artboardId: string): Promise<boolean> | boolean | void;
+  metaLinksOpen?: boolean;
+  designKey?: string;
+  currentPoolId?: string | null;
+  currentTaskIds?: readonly string[];
+  onCloseMetaLinks?(): void;
+  onSavedMetaLinks?(payload: MobileMetaLinksSavedPayload): void;
 } = {}) {
   const s = useCanvasSession();
   const u = useCanvasUi();
@@ -324,13 +376,49 @@ export function MobileCanvasOverlays({
     <>
       {m.showChrome && s.displayedView ? (
         <>
-          <MobileNavDrawer {...base} open={m.drawerOpen} view={s.displayedView} active={m.mode} openDecisions={s.openDecisionCount} onClose={m.onCloseDrawer} onSelectOverview={m.onSelectOverview} onSelectArtboard={m.onSelectArtboard} onSelectReport={m.onSelectReport} />
+          <MobileNavDrawer {...base} open={m.drawerOpen} view={s.displayedView} active={m.mode} openDecisions={s.openDecisionCount} isReadOnly={s.isReadOnly} onEditArtboard={onEditArtboardFromDrawer} onClose={m.onCloseDrawer} onSelectOverview={m.onSelectOverview} onSelectArtboard={m.onSelectArtboard} onSelectReport={m.onSelectReport} />
           <MobileMoreMenu open={m.menuOpen} theme={s.theme} title={s.t("more")} closeLabel={s.t("close")} actions={m.moreActions} onClose={m.onCloseMenu} />
         </>
       ) : null}
       <MobileHistoryDialog {...base} open={m.historyOpen} workflow={m.historyWorkflow} activeBaseline={m.historyWorkflow?.activeBaseline ?? null} comments={m.historyComments} revisions={m.historyRevisions} viewingVersion={m.viewingVersion} isReadOnly={isBaseReadOnly ?? s.isReadOnly} isViewingSnapshot={m.viewingVersion !== null} isDirty={isDirty} actionBusy={s.actionBusy} onSelectVersion={m.onSelectVersion} onSaveVersion={s.saveVersion} onForkVersion={s.forkVersion} onSwitchVersion={s.switchVersion} onSetPrimaryVersion={s.setPrimaryVersion} onClose={m.onCloseHistory} />
       {onCloseAddArtboard && onSubmitAddArtboard ? <MobileAddArtboardDialog {...base} open={addArtboardOpen} busy={addArtboardBusy} onClose={onCloseAddArtboard} onSubmit={onSubmitAddArtboard} /> : null}
       {onCloseEditContent && onSubmitEditContent ? <MobileEditContentDialog {...base} open={editContentOpen} busy={editContentBusy} artboard={editContentBoard} loadSource={onLoadEditContentSource} onClose={onCloseEditContent} onSubmit={onSubmitEditContent} /> : null}
+      {onCloseEditArtboard && onSubmitEditArtboard ? (
+        <MobileEditArtboardDialog
+          {...base}
+          open={editArtboardBoard !== null}
+          artboard={editArtboardBoard}
+          canDelete={canDeleteArtboard}
+          busy={editArtboardBusy}
+          onClose={onCloseEditArtboard}
+          onSubmit={onSubmitEditArtboard}
+          onRequestDelete={onRequestDeleteArtboard}
+        />
+      ) : null}
+      {onCloseDeleteArtboard && onConfirmDeleteArtboard ? (
+        <MobileDeleteArtboardConfirmDialog
+          {...base}
+          open={deleteArtboardTarget !== null}
+          artboard={deleteArtboardTarget}
+          busy={deleteArtboardBusy}
+          onClose={onCloseDeleteArtboard}
+          onConfirm={onConfirmDeleteArtboard}
+        />
+      ) : null}
+      {onCloseMetaLinks && onSavedMetaLinks && s.slug ? (
+        <MobileMetaLinksSheet
+          {...base}
+          open={metaLinksOpen}
+          hostId={s.hostId}
+          designKey={designKey}
+          slug={s.slug}
+          currentPoolId={currentPoolId}
+          currentTaskIds={currentTaskIds}
+          callRpc={s.callRpc}
+          onClose={onCloseMetaLinks}
+          onSaved={onSavedMetaLinks}
+        />
+      ) : null}
       <MobileConfirmDialog {...base} confirm={u.confirm} workflow={s.workflow ?? undefined} activeBaseline={s.activeBaseline} activeBaselineRecord={s.activeBaselineRecord} confirmVersion={s.workingVersion} blocking={s.blockingDecisions} busy={u.confirmBusy} error={u.confirmError} onClose={u.cancelConfirm} onCancel={u.cancelConfirm} onResolveDecisions={m.onResolveDecisions} onConfirm={(k) => u.executeConfirm(k)} />
       <MobileCommentDraftOverlay {...base} draft={m.draft} saving={m.savingDraft} error={m.draftError} onPickStep={m.onPickStep} onClose={m.onCloseDraft} onCancel={m.onCancelDraft} onChangeText={m.onChangeDraftText} onSubmit={m.onSubmitDraft} />
       <MobileCommentDialog {...base} comment={m.openComment} readOnly={s.isReadOnly} busy={m.commentBusy} error={m.commentError} onUpdate={m.onUpdateComment} onDelete={m.onDeleteComment} onClose={m.onCloseComment} />

@@ -12,15 +12,20 @@ import {
 import { addDefaults, t } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
 import { getClientChunk } from "../shared/ui-chunk";
+import { BOARD_TOOLS_CHUNK } from "../shared/generated/board-tools-chunk-manifest";
 import { CANVAS_CHUNK } from "../shared/generated/canvas-chunk-manifest";
+import { CANVAS_SHARED_CHUNK } from "../shared/generated/canvas-shared-chunk-manifest";
 import { COCKPIT_CHUNK } from "../shared/generated/cockpit-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
+import { DESIGN_DESKTOP_MODES_CHUNK } from "../shared/generated/design-desktop-modes-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
+import { GALLERY_CHUNK } from "../shared/generated/gallery-chunk-manifest";
 import { IFRAME_DESKTOP_CHUNK } from "../shared/generated/iframe-desktop-chunk-manifest";
 import { IFRAME_PREVIEW_CHUNK } from "../shared/generated/iframe-preview-chunk-manifest";
 import { PROMPT_CHUNK } from "../shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "../shared/generated/quick-chunk-manifest";
+import { SPACES_CHUNK } from "../shared/generated/spaces-chunk-manifest";
 import { UI_CHUNK } from "../shared/generated/ui-chunk-manifest";
 import { resolvePluginDirs } from "./canvas/tools";
 import { getRuntimeConfig } from "./runtime-config";
@@ -30,12 +35,17 @@ addDefaults({ kitLazy });
 
 const CHUNK_MANIFESTS: readonly ClientChunkManifest[] = [
   UI_CHUNK,
+  GALLERY_CHUNK,
+  SPACES_CHUNK,
+  BOARD_TOOLS_CHUNK,
   COCKPIT_CHUNK,
   DIALOGS_CHUNK,
   DESIGN_DESKTOP_CHUNK,
+  DESIGN_DESKTOP_MODES_CHUNK,
   DESIGN_MOBILE_CHUNK,
   PROMPT_CHUNK,
   QUICK_CHUNK,
+  CANVAS_SHARED_CHUNK,
   CANVAS_CHUNK,
   IFRAME_DESKTOP_CHUNK,
   IFRAME_PREVIEW_CHUNK,

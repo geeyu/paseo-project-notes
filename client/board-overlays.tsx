@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
 import { INBOX_PROJECT_ID, type BoardItem, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../shared/display-labels";
@@ -13,24 +13,18 @@ import type { DesignLibraryEntryView } from "../shared/report-schema";
 import type { SpacePage } from "../shared/spaces";
 import { t } from "../shared/text";
 import { issuesForWorkflow, workflowsReadRpc } from "../shared/workflows";
-import { ArchivePanel } from "./archive";
-import { useBoardActions, useBoardData, useBoardOverlay } from "./board-context";
+import { useBoardActions, useBoardData, useBoardOverlay, useBoardOverlayStatus } from "./board-context";
+import type { BoardLazyChunks } from "./board-chunks";
 import { MoveDialog } from "./board-inbox-view";
 import { isInboxItem, isWorkItem } from "./board-selectors";
-import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { OverlayModalShell } from "./design-modal-shell";
-import { DetailMarkButtons, NoteDetail, detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail";
-import { EditorForm, editorFor } from "./editor";
-import { ExportPanel } from "./export";
+import { detailLaunchInfo, resolveDetailActions, type DetailActionId } from "./detail-actions";
+import { editorFor } from "./editor-draft";
 import { ActionMenu, AdaptiveModal, Banner, Button, IconButton, hairline, space, type MenuAction } from "./kit";
-import { LaunchDialog } from "./launch";
-import { WorkspaceBinder } from "./launch-ui";
-import { OnboardingGuide } from "./onboarding";
 import { activeDesignFocus, type DesignCreatePrefill } from "./overlay-state";
-import { ReparentPicker } from "./primitives/reparent-picker";
+import { readOnboarded } from "./prefs";
 import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
-import { QuickManager, quickChanges } from "./quick-ui";
-import { TaxonomyManager } from "./taxonomy";
+import { quickChanges } from "./quick-changes";
 import { KIND_ICONS, KIND_LABELS, itemKey } from "./ui";
 import { defaultWorkflowStartsDesign, issueLevel } from "./workflow-form";
 
@@ -40,21 +34,47 @@ const kindNoun = (kind: NoteKind) => kind === "task" ? t("board.taskNoun") : kin
 
 /**
  * Isolated overlay host driven by the two-slot `BoardOverlayContext` (`primary` + `sub`).
- * Consumes `BoardDataContext`, `BoardActionsContext`, and `BoardOverlayContext` directly — zero 32-prop threading.
+ * Memoized and subscribed only to cold `BoardDataContext` + minimal `BoardOverlayStatusContext` so
+ * typing in search or collapsing sections causes ZERO `BoardOverlays` re-renders.
  */
-export function BoardOverlays({ theme }: { theme: PluginTheme }) {
+export const BoardOverlays = memo(function BoardOverlays({
+  theme,
+  chunks,
+}: {
+  theme: PluginTheme;
+  chunks?: Partial<BoardLazyChunks>;
+}) {
+  const DesignCanvasOverlayHost = chunks?.DesignCanvasOverlayHost;
+  const DesignCardMenu = chunks?.DesignCardMenu;
+  const NewDesignDialog = chunks?.NewDesignDialog;
+  const ExportPanel = chunks?.ExportPanel;
+  const ArchivePanel = chunks?.ArchivePanel;
+  const TaxonomyManager = chunks?.TaxonomyManager;
+  const OnboardingGuide = chunks?.OnboardingGuide;
+  const LaunchDialog = chunks?.LaunchDialog;
+  const NoteDetail = chunks?.NoteDetail;
+  const DetailMarkButtons = chunks?.DetailMarkButtons;
+  const EditorForm = chunks?.EditorForm;
+  const WorkspaceBinder = chunks?.WorkspaceBinder;
+  const ReparentPicker = chunks?.ReparentPicker;
+  const QuickManager = chunks?.QuickManager;
   const data = useBoardData();
+  const overlayStatus = useBoardOverlayStatus();
   const boardActions = useBoardActions();
   const overlay = useBoardOverlay();
 
   const {
-    hostId, host, layout, navigation, hasServices, compact, view, isSpacesView,
-    savingEditor, operationError, pendingKey, busyKeys, purging,
+    hostId, host, layout, navigation, hasServices, view, isSpacesView,
     allItems, activeItems, activeWorkItems, trashCount, pools, repos, stats, filters, workCounts, promptCount, allPrompts,
     designCountForFilter, activeDesignCountsByPool, activeSpacesCount, designPoolName, createHere,
     projectOf, poolLabel, reposFor, defaultRepoFor, filing, launches, designs, rawDesigns, designLibrary,
-    selectedIds, quickList, quickBusy, quickError, quickNote, quickFor,
+    quickList, quickNote, quickFor,
   } = data;
+
+  const {
+    compact, savingEditor, operationError, pendingKey, busyKeys, purging,
+    quickBusy, quickError, hasSelection,
+  } = overlayStatus;
 
   const {
     actions, switchView, openPromptsScreen, openDesign, openDesignArtboard, openDesignReport, openDesignEntry,
@@ -62,6 +82,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     changeQuick, save, copy, restoreVersion, repairHistory, confirmPurge, actionPurge, actionEmptyTrash,
     moveSelected, submitConfirmDone, moveInboxToTodo, startInboxItem, attachInboxToParent, unbindWorkspaceFrom,
     startNote, promoteItem, stablePromote, stableDemote, stableReparent, instantStartSpace, openAgent,
+    notifyDesignArchived,
   } = boardActions;
 
   const {
@@ -235,7 +256,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     { key: "trash", section: t("board.sectionTools"), label: t("board.trash"), icon: "Trash2", tone: "danger" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => openArchive("trash") },
   ] : [];
   const selectMenus: MenuAction[] = compact && view !== "designs" && !isSpacesView ? [
-    { key: "select", section: t("board.sectionTools"), label: selectedIds ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => (current ? null : new Set())) },
+    { key: "select", section: t("board.sectionTools"), label: hasSelection ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => (current ? null : new Set())) },
   ] : [];
   const menuActions: MenuAction[] = [
     ...archiveMenus,
@@ -259,6 +280,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
     const resolvedRepoName = resolvedRepoId
       ? (repos.find(repo => repo.id === resolvedRepoId)?.name ?? projectOf(resolvedRepoId).name)
       : null;
+    if (!NoteDetail) return null;
     return (
       <NoteDetail
         key={itemKey(item)}
@@ -308,7 +330,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
 
   return (
     <>
-      {editor ? (
+      {editor && EditorForm ? (
         <OverlayModalShell
           theme={theme}
           title={sheetTitle}
@@ -361,7 +383,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         moreLabel={t("detail.more")}
         headerActions={sheetItem ? (
           <View style={{ flexDirection: "row", alignItems: "center", gap: space.xxs }}>
-            {!compact && !sheetItem.deletedAt ? (
+            {!compact && !sheetItem.deletedAt && DetailMarkButtons ? (
               <DetailMarkButtons theme={theme} item={sheetItem} busy={isSheetItemBusy} size="sm" compact={compact}
                 onUpdate={patch => actions.update(sheetItem, patch)} />
             ) : null}
@@ -408,14 +430,14 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
       <ActionMenu theme={theme} title={t("board.more")} open={boardMenuOpen} onClose={closeSub} actions={menuActions} />
       <ActionMenu theme={theme} title={t("board.sectionViewType")} open={viewMenuOpen} onClose={closeSub} actions={viewActions} />
 
-      {designFocus !== null ? (
+      {designFocus !== null && DesignCanvasOverlayHost ? (
         <DesignCanvasOverlayHost theme={theme} hostId={hostId} focus={designFocus} designs={rawDesigns} pending={designLibrary.isPending} compact={compact} layer={sub?.kind === "design" ? "PRESENT" : "MODAL"} openAgent={openAgent} onClose={closeDesignFocus} />
       ) : null}
-      {designCardMenu !== null ? (
+      {designCardMenu !== null && DesignCardMenu ? (
         <DesignCardMenu theme={theme} hostId={hostId} design={designCardMenu.design} initialStep={designCardMenu.step} pools={pools} tasks={activeWorkItems} poolNameOf={designPoolName}
-          onClose={closeSub} onOpenCanvas={openDesignEntry} onExport={openDesignExport} />
+          onClose={closeSub} onOpenCanvas={openDesignEntry} onExport={openDesignExport} onArchived={notifyDesignArchived} />
       ) : null}
-      {designCreateOverlay !== null ? (() => {
+      {designCreateOverlay !== null && NewDesignDialog ? (() => {
         const prefillTask = designCreateOverlay.prefill?.defaultNoteId
           ? allItems.find(item => item.id === designCreateOverlay.prefill?.defaultNoteId) ?? null
           : null;
@@ -472,32 +494,34 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
           />
         );
       })() : null}
-      {exportOverlay !== null ? (
+      {exportOverlay !== null && ExportPanel ? (
         <ExportPanel theme={theme} hostId={hostId} compact={compact} open={true} singleDesign={exportOverlay.preset} onClose={() => closePrimary(false)} />
       ) : null}
-      {archiveOverlay !== null ? (
+      {archiveOverlay !== null && ArchivePanel ? (
         <ArchivePanel theme={theme} hostId={hostId} compact={compact} open={true} onClose={() => closePrimary(false)} initialTab={archiveOverlay.tab}
           items={allItems} pools={pools} poolLabel={poolLabel} actions={actions} busyKey={pendingKey} launches={launches}
           onOpenDesign={itemId => openDesignFocus({ noteId: itemId, slug: null, artboardId: null, reportId: null }, false)}
           onPurge={item => void actionPurge(item)} onOpenItem={item => openDetail(item)} onEmptyTrash={() => void actionEmptyTrash()} />
       ) : null}
-      {poolManagerOpen ? (
+      {poolManagerOpen && TaxonomyManager ? (
         <TaxonomyManager theme={theme} compact={compact} open={true} layer={sub?.kind === "popover" && sub.target === "poolManager" ? "PRESENT" : "MODAL"} onClose={closePoolManager} pools={pools} repos={repos} stats={stats} items={activeItems} designCounts={activeDesignCountsByPool} apply={applyTaxonomy}
           error={operationError} onDismiss={() => setOperationError(null)} />
       ) : null}
-      <OnboardingGuide
-        theme={theme}
-        hostId={hostId}
-        compact={compact}
-        manualOpen={onboardingOpen}
-        onManualClose={() => closePrimary(false)}
-        onVisibleChange={handleOnboardingVisible}
-        onManage={openPoolManager}
-        onNewTask={() => openCreate("todo")}
-        onStartSpace={() => void instantStartSpace()}
-        repos={repos}
-      />
-      {hasServices && quickOpen ? (
+      {OnboardingGuide && (onboardingOpen || !readOnboarded()) ? (
+        <OnboardingGuide
+          theme={theme}
+          hostId={hostId}
+          compact={compact}
+          manualOpen={onboardingOpen}
+          onManualClose={() => closePrimary(false)}
+          onVisibleChange={handleOnboardingVisible}
+          onManage={openPoolManager}
+          onNewTask={() => openCreate("todo")}
+          onStartSpace={() => void instantStartSpace()}
+          repos={repos}
+        />
+      ) : null}
+      {hasServices && quickOpen && QuickManager ? (
         <QuickManager
           theme={theme}
           hostId={hostId}
@@ -515,7 +539,7 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
           onEdit={(_, item) => { setQuickError(null); openEditor(editorFor(item), null); }}
         />
       ) : null}
-      {launchOverlay !== null ? (
+      {launchOverlay !== null && LaunchDialog ? (
         <LaunchDialog
           key={`${hostId}:${itemKey(launchOverlay.item)}`}
           theme={theme}
@@ -588,14 +612,14 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
         </View>
       </AdaptiveModal>
 
-      {bindItem !== null ? (
+      {bindItem !== null && WorkspaceBinder ? (
         <WorkspaceBinder theme={theme} hostId={hostId} compact={compact} item={bindItem} open={true} onOpenChange={open => { if (!open) closeSub(); }} />
       ) : null}
       {moving !== null && (pools.length > 0 || moving.some(item => effectiveItemPoolId(item) !== null)) ? (
         <MoveDialog theme={theme} open={true} count={moving.length} pools={pools} onClose={closeSub} onMove={poolId => void moveSelected(poolId)} />
       ) : null}
 
-      {reparentTarget !== null ? (
+      {reparentTarget !== null && ReparentPicker ? (
         <ReparentPicker
           itemId={reparentTarget.id}
           currentParentId={reparentTarget.parentId ?? null}
@@ -642,4 +666,4 @@ export function BoardOverlays({ theme }: { theme: PluginTheme }) {
       ] : []} />
     </>
   );
-}
+});

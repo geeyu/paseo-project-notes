@@ -15,7 +15,7 @@ import {
   type ReportExportRequest,
   type ReportLaunch,
   type ReportSpacePage,
-} from "../../shared/report";
+} from "../../shared/report-schema";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../../shared/schema";
 import { t } from "../../shared/text";
 import {

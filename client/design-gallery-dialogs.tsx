@@ -92,6 +92,7 @@ type DesignCardMenuProps = {
   onClose(): void;
   onOpenCanvas(design: DesignLibraryEntryView): void;
   onExport(design: DesignLibraryEntryView): void;
+  onArchived?(design: DesignLibraryEntryView): void;
 };
 
 /** One modal for a card's ⋯ menu and its forms; nested native modals are never stacked. */
@@ -100,7 +101,7 @@ export function DesignCardMenu(props: DesignCardMenuProps) {
   return <DesignCardMenuContent {...props} design={props.design} />;
 }
 
-function DesignCardMenuContent({ theme, hostId = "default", design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: Omit<DesignCardMenuProps, "design"> & { design: DesignLibraryEntryView }) {
+function DesignCardMenuContent({ theme, hostId = "default", design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport, onArchived }: Omit<DesignCardMenuProps, "design"> & { design: DesignLibraryEntryView }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
@@ -143,6 +144,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
       await updateMeta({ key: design.key, slug: design.slug, ...patch });
       await invalidate();
       toast.show(t(toastKey), { variant: "success" });
+      if (patch.archived === true) onArchived?.(design);
       onClose();
     } catch (failure) {
       const msg = errorMessage(failure, t("designGallery.metaFailed"));
@@ -356,7 +358,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
           const checkColor = tinted ? toneColor(theme, item.tone, "mark") : colors.foreground;
           const statusDisabled = busy || Boolean(design.archived);
           const needsDowngradeConfirm =
-            (design.lifecycleState === "implementing" || design.lifecycleState === "delivered")
+            design.lifecycleState === "approved"
             && (item.patch.lifecycleState === "drafting" || item.patch.lifecycleState === "in_review");
           return <Pressable key={item.key} testID={`design-status-option-${item.key}`} accessibilityRole="button" accessibilityLabel={item.label}
             accessibilityState={{ selected: item.selected, disabled: statusDisabled }} disabled={statusDisabled}

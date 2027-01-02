@@ -3,7 +3,7 @@ import type { BoardItem, TaskStatus } from "../shared/board";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
 import { buildWorkTree, flattenWorkTree } from "../shared/tree";
 import type { BoardView } from "./board-selectors";
-import { designMatchesSearch } from "./design-gallery";
+import { designMatchesSearch } from "./design-search";
 import { getPluginCommandRegistry, useCommandRegistration, type CommandDescriptor } from "./platform/command-registry";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "./platform/key-scope";
 import { itemKey } from "./ui";

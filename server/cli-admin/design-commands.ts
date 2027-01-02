@@ -49,7 +49,7 @@ export const DESIGN_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
 
 export const DESIGN_SUBCOMMAND_HELP: Record<string, string> = {
   design: `Usage: notes design <ls|show|create|check|submit-review|start-revision|implementing|delivered|archive|unarchive|rename|share> [options]
-  ls [--project <poolId>] [--lifecycle drafting|in_review|approved|implementing|delivered|revising] [--archetype diagram|spec|ui] [--task <id>] [--workspace <id>] [--unlinked] [--all|--include-archived] [--query <text>] [--json]
+  ls [--project <poolId>] [--lifecycle drafting|in_review|approved] [--archetype diagram|spec|ui] [--task <id>] [--workspace <id>] [--unlinked] [--all|--include-archived] [--query <text>] [--json]
   show <designId|slug> [--json]
   create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task id1,id2] [--no-bind-space] [--json]
   check <designId|slug> [--json]

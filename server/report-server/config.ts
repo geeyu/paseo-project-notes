@@ -4,7 +4,7 @@ import path from "node:path";
 import getPort, { clearLockedPorts, portNumbers } from "get-port";
 import ipaddr from "ipaddr.js";
 import { z } from "zod";
-import { exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../../shared/report";
+import { exportRecordSchema, shareHostConfigSchema, type ExportRecord, type ShareHostCandidate, type ShareHostConfig } from "../../shared/report-schema";
 import { t } from "../../shared/text";
 import {
   deleteMeta,

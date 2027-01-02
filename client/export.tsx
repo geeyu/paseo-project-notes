@@ -1,47 +1,27 @@
 import { t } from "../shared/text";
 import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
-import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
+import { Icon, ScrollView, useToast } from "@getpaseo/plugin/client/ui";
 import { openExternalLink } from "./open-url";
 import { useQuery } from "@tanstack/react-query";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View, useWindowDimensions } from "react-native";
 import {
-  defaultShareHostConfig, formatShareUrl, isShareHostUsable, toReportExportRpcInput,
+  defaultShareHostConfig, toReportExportRpcInput,
   type ExportRecord, type ReportExportResult, type ShareHostCandidate, type ShareHostConfig,
 } from "../shared/report-schema";
 import { reportExportRpc, reportListRpc, reportShareConfigRpc, reportStopRpc } from "../shared/report-rpc";
 import { AdaptiveModal, Badge, Banner, Button, Chip, EmptyState, InlineInput, Segmented, Skeleton, cardElevation, control, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
-import { copyTextToClipboard, readWebLocationHostname, webViewportMaxHeight } from "./platform/capabilities";
+import { webViewportMaxHeight } from "./platform/capabilities";
 import { useInsideNativeOverlayBoundary } from "./platform/overlay-portal";
 import { queryKeys, usePluginQueryClient } from "./queries/keys";
+import { copyShareUrl, displayShareUrl } from "./share-url";
+
+export { copyShareUrl, displayShareUrl };
 
 type ShareMode = "lan" | "static";
 const SHARE_MODES: readonly ShareMode[] = ["lan", "static"];
 type ReportListData = { exports: ExportRecord[]; shareConfig: ShareHostConfig; hostCandidates: ShareHostCandidate[]; hubBindHost?: string | null };
-
-/**
- * Share links reuse the configured address mode. The legacy single-arg form still rewrites a remote web host,
- * but never an internal hostname such as `app` or `file`.
- */
-export function displayShareUrl(rawUrl: string, config?: ShareHostConfig, candidates: readonly ShareHostCandidate[] = []): string {
-  if (config) return formatShareUrl(rawUrl, config, candidates);
-  const hostname = readWebLocationHostname();
-  if (!hostname || hostname === "localhost" || hostname === "127.0.0.1" || !isShareHostUsable(hostname)) return rawUrl;
-  try {
-    const url = new URL(rawUrl);
-    if (url.protocol !== "http:" && url.protocol !== "https:") return rawUrl;
-    url.hostname = hostname;
-    return url.toString();
-  } catch {
-    return rawUrl;
-  }
-}
-
-/** Copies a share link via Paseo's clipboard helper with a Web Clipboard API fallback. */
-export async function copyShareUrl(url: string): Promise<boolean> {
-  return copyTextToClipboard(url, typeof copyText === "function" ? copyText : undefined);
-}
 
 type ExportPanelProps = { theme: PluginTheme; hostId?: string; compact?: boolean; open: boolean; onClose(): void; singleDesign?: { key: string; slug: string; title: string } | null };
 

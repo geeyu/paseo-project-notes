@@ -25,6 +25,8 @@ export interface DesktopDemoProps {
   busy?: boolean;
   onCopyDemoLink(): void;
   onExit(): void;
+  /** Optional top-level Escape delegate passed across lazy chunk boundaries. */
+  handleTopEscape?(): boolean;
 }
 
 /**
@@ -34,10 +36,10 @@ export interface DesktopDemoProps {
  * - Houses the collapsible floating Demo + Motion Debug capsule (Desktop/Phone frame, 1x/0.25x/0.1x speed,
  *   Replay, live `prefers-reduced-motion` simulation, Reset State, Copy Demo Link, Exit).
  */
-export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, onCopyDemoLink, onExit }: DesktopDemoProps) {
+export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, onCopyDemoLink, onExit, handleTopEscape: handleTopEscapeProp }: DesktopDemoProps) {
   const uiCtx = useOptionalCanvasUi();
   const desktopRuntime = useDesktopRuntime();
-  const handleTopEscape = uiCtx?.desktop?.handleTopEscape;
+  const handleTopEscape = handleTopEscapeProp ?? uiCtx?.desktop?.handleTopEscape;
   const { colors } = theme;
   const muted = colors.foregroundMuted;
   const accentText = toneColor(theme, "accent", "text");

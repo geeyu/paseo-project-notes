@@ -465,7 +465,7 @@ describe("single-design share workbench", () => {
 
     const snapshot = JSON.parse(await readFile(path.join(built.dir, "snapshot.json"), "utf8"));
     const workflow = snapshot.designs[0].workflow;
-    expect(workflow.state).toBe("delivered");
+    expect(workflow.state).toBe("approved");
     expect(workflow.lastActor).toBe("reconciler");
     expect(workflow.delivery).toMatchObject({
       deliveredAt: "2026-12-25T05:30:00.000Z",
@@ -649,9 +649,13 @@ describe("design library hardening", () => {
 
         const db = openUnifiedDb(dataRoot, env);
         db.prepare(
-          `INSERT OR REPLACE INTO design_records (id, design_key, slug, pool_id, note_id, archived, updated_at)
-           VALUES (?, 'dsn-ghostcol', 'solo', 'pool-ghost', '11111111-1111-4111-8111-111111111111', 0, ?)`,
+          `INSERT OR REPLACE INTO design_records (id, design_key, slug, archived, updated_at)
+           VALUES (?, 'dsn-ghostcol', 'solo', 0, ?)`,
         ).run(ghostRef, "2026-12-30T00:00:00.000Z");
+        const cols = (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+        expect(cols).not.toContain("pool_id");
+        expect(cols).not.toContain("note_id");
+        expect(cols).not.toContain("workflow_state");
 
         expect((await readDesignMeta(env))[ghostRef]?.poolId).toBeUndefined();
         expect((await readDesignMeta(env))[ghostRef]?.noteId).toBeUndefined();
@@ -732,18 +736,18 @@ describe("design library hardening", () => {
       expect((await readWorkflow(designDir, "legacy-ui", "ws-manual")).state).toBe("drafting");
       expect(await stat(path.join(designDir, "baselines")).catch(() => null)).toBeNull();
 
-      // Non-approved manual states (e.g. delivered) work without creating baseline snapshots or mutating tasks.
-      const updated = await setLibraryDesignState("ws-manual", "legacy-ui", "delivered");
-      expect(updated.state).toBe("delivered");
+      // Non-approved manual states (e.g. in_review) work without creating baseline snapshots or mutating tasks.
+      const updated = await setLibraryDesignState("ws-manual", "legacy-ui", "in_review");
+      expect(updated.state).toBe("in_review");
       expect(await stat(path.join(designDir, "baselines")).catch(() => null)).toBeNull();
 
       await updateDesignMeta("ws-manual", "legacy-ui", { archived: true });
       let view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
-      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "delivered", archived: true });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "in_review", archived: true });
 
       await updateDesignMeta("ws-manual", "legacy-ui", { archived: false });
       view = await buildDesignLibraryView({ readBoards: async () => [], readLaunchRecords: async () => ({ records: [] }) });
-      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "delivered", archived: false });
+      expect(view.designs.find(item => item.slug === "legacy-ui")).toMatchObject({ lifecycleState: "in_review", archived: false });
 
       // Once legitimately approved via approveDesign, calling setLibraryDesignState(..., "approved") stays idempotent.
       const approved = await approveDesign(

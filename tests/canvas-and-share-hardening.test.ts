@@ -1514,7 +1514,7 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
       ...base,
       workflow: {
         ...base.workflow,
-        state: "revising",
+        state: "drafting",
         activeBaseline: "v1.0",
         workingVersion: "v1.1",
         pendingChanges: [{ artboardId: "detail", kind: "modified", summary: "优化详情页信息层级" }],
@@ -1637,7 +1637,7 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
         { id: "home", title: "01 首页", file: "home.html", relPath: "designs/mobile-share/home.html", kind: "html", width: 1280, stageId: "s1" },
       ],
       workflow: {
-        state: "delivered",
+        state: "approved",
         activeBaseline: "v1.0",
         decisions: [],
         delivery: {
@@ -1888,7 +1888,7 @@ describe("Slice F4 hardening: mobile overview/menu, share mobile & timezone, ter
     };
     const makeDesign = (state: "drafting" | "in_review" | "approved" | "implementing" | "delivered" | "revising"): ReportDesign => ({
       ...baseDesign,
-      workflow: { state, activeBaseline: "v1.0", workingVersion: "v1.1", decisions: [] },
+      workflow: { state: state as "drafting" | "in_review" | "approved", activeBaseline: "v1.0", workingVersion: "v1.1", decisions: [] },
     });
 
     expect(statusOf(makeDesign("delivered"), LABELS_ZH)).toEqual({ label: "已确认 v1.0", tone: "success" });

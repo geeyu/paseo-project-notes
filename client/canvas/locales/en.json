@@ -521,5 +521,7 @@
   "editContentReloadSource": "Reload latest source",
   "actionBusyHint": "Another action is in progress. Please wait before saving.",
   "versionForkShort": "Fork",
-  "mobileForkFromLabel": "Fork new branch from {{version}}"
+  "mobileForkFromLabel": "Fork new branch from {{version}}",
+  "mobilePresetDiagram": "Diagram",
+  "mobileEditArtboard": "Rename / resize artboard"
 }

@@ -623,17 +623,13 @@ describe("scripts/migrate-v1-to-v2", () => {
     expect(queuedRun.bound).toBe(1);
     expect(JSON.parse(queuedRun.queued_input_json)).toMatchObject({ prompt: "等待槽位启动" });
 
-    // Verify initSchemaV2 cleared retired design_records.{pool_id, note_id} while preserving local UI overrides
-    const rawDesignRows = db
-      .prepare("SELECT id, pool_id, note_id, archived, dismissed_needs_you_at FROM design_records ORDER BY id ASC")
-      .all() as Array<{
-        id: string;
-        pool_id: string | null;
-        note_id: string | null;
-        archived: number | null;
-        dismissed_needs_you_at: string | null;
-      }>;
-    expect(rawDesignRows.every(r => r.pool_id === null && r.note_id === null)).toBe(true);
+    // Verify design_records table is physically clean (retired columns & dead index removed) while preserving local UI overrides
+    const designCols = (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+    expect(designCols).toEqual(["id", "design_key", "slug", "archived", "dismissed_needs_you_at", "updated_at"]);
+    const retiredIdx = db
+      .prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_design_records_pool' LIMIT 1")
+      .get();
+    expect(retiredIdx).toBeUndefined();
 
     // Verify every v2 store reads migrated data cleanly (entity_links is sole ownership SSOT; design_records holds local UI overrides only)
     const designMeta = await readDesignMeta(env);
@@ -1004,7 +1000,7 @@ describe("scripts/migrate-v1-to-v2", () => {
     expect(v2.prepare("SELECT title FROM tasks WHERE id = ?").get(walTaskId)).toEqual({ title: "WAL 未刷盘任务" });
   });
 
-  it("initSchemaV2 idempotently backfills legacy design_records.{pool_id, note_id} into entity_links for existing targets and NULLs retired columns", async () => {
+  it("initSchemaV2 idempotently backfills legacy design_records.{pool_id, note_id} into entity_links and physically drops retired columns & dead index", async () => {
     const home = await mkdtemp(path.join(tmpdir(), "pn-migrate-design-ssot-"));
     dirs.push(home);
     const root = path.join(home, "plugin-data", "paseo-project-notes");
@@ -1012,7 +1008,7 @@ describe("scripts/migrate-v1-to-v2", () => {
     const now = "2026-06-01T10:00:00.000Z";
     const taskId = "88888888-8888-4888-8888-888888888888";
 
-    // Seed an existing v2 DB with valid project & task, one existing design_project edge, and legacy design_records rows.
+    // Seed an existing v2 DB and reconstruct legacy `design_records` schema with retired columns & dead index.
     const db = openUnifiedDb(root, env);
     db.prepare("INSERT INTO boards (project_id, revision, token, approx_bytes, updated_at) VALUES (?, 1, 'tok', 64, ?)").run("__inbox__", now);
     db.prepare(
@@ -1028,16 +1024,32 @@ describe("scripts/migrate-v1-to-v2", () => {
        VALUES (?, 'design_project', 'design', 'dsn-existing/a', 'project', 'pool:existing', ?, ?)`,
     ).run("design_project:dsn-existing/a->pool:existing", now, now);
 
+    db.exec(`
+      DROP TABLE design_records;
+      CREATE TABLE design_records (
+        id TEXT PRIMARY KEY,
+        design_key TEXT NOT NULL,
+        slug TEXT,
+        pool_id TEXT,
+        note_id TEXT,
+        archived INTEGER,
+        dismissed_needs_you_at TEXT,
+        workflow_state TEXT,
+        updated_at TEXT NOT NULL
+      );
+      CREATE INDEX idx_design_records_key ON design_records(design_key);
+      CREATE INDEX idx_design_records_pool ON design_records(pool_id) WHERE pool_id IS NOT NULL;
+    `);
     const insertRec = db.prepare(
-      `INSERT INTO design_records (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, updated_at)
-       VALUES (?, ?, ?, ?, ?, ?, ?, ?)`,
+      `INSERT INTO design_records (id, design_key, slug, pool_id, note_id, archived, dismissed_needs_you_at, workflow_state, updated_at)
+       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`,
     );
-    insertRec.run("dsn-legacy/a", "dsn-legacy", "a", "pool:valid", taskId, 1, "2026-06-01T09:00:00.000Z", now);
-    insertRec.run("dsn-existing/a", "dsn-existing", "a", "pool:valid", null, 0, null, now);
-    insertRec.run("dsn-dangling/a", "dsn-dangling", "a", "pool:missing", "99999999-9999-4999-8999-999999999999", 0, null, now);
-    insertRec.run("ws-folder-only", "ws-folder-only", null, "pool:valid", null, null, null, now);
+    insertRec.run("dsn-legacy/a", "dsn-legacy", "a", "pool:valid", taskId, 1, "2026-06-01T09:00:00.000Z", "implementing", now);
+    insertRec.run("dsn-existing/a", "dsn-existing", "a", "pool:valid", null, 0, null, "delivered", now);
+    insertRec.run("dsn-dangling/a", "dsn-dangling", "a", "pool:missing", "99999999-9999-4999-8999-999999999999", 0, null, null, now);
+    insertRec.run("ws-folder-only", "ws-folder-only", null, "pool:valid", null, null, null, null, now);
 
-    // Close and reopen via openUnifiedDb so initSchemaV2 executes the one-shot backfill & NULL-out.
+    // Close and reopen via openUnifiedDb so initSchemaV2 backfills valid links AND drops retired columns/index cleanly.
     closeUnifiedDb(root, env);
     const reopened = openUnifiedDb(root, env);
 
@@ -1052,52 +1064,22 @@ describe("scripts/migrate-v1-to-v2", () => {
     expect(linkIdx.tasksByDesign.get("dsn-dangling/a")).toBeUndefined();
     expect(linkIdx.projectByDesign.get("ws-folder-only")).toBeUndefined();
 
-    // Handled rows have pool_id = NULL and note_id = NULL while preserving local UI overrides,
-    // whereas rows skipped due to temporarily missing targets retain their legacy columns safely!
-    const handledRows = reopened
-      .prepare("SELECT id, pool_id, note_id FROM design_records WHERE id IN ('dsn-legacy/a', 'dsn-existing/a', 'ws-folder-only')")
-      .all() as Array<{ id: string; pool_id: string | null; note_id: string | null }>;
-    expect(handledRows).toHaveLength(3);
-    expect(handledRows.every(r => r.pool_id === null && r.note_id === null)).toBe(true);
-
-    const skippedRow = reopened
-      .prepare("SELECT pool_id, note_id FROM design_records WHERE id = 'dsn-dangling/a'")
-      .get() as { pool_id: string | null; note_id: string | null };
-    expect(skippedRow).toEqual({
-      pool_id: "pool:missing",
-      note_id: "99999999-9999-4999-8999-999999999999",
-    });
+    // Retired columns and dead index are physically gone while local UI overrides survive intact.
+    const migratedCols = (reopened.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+    expect(migratedCols).toEqual(["id", "design_key", "slug", "archived", "dismissed_needs_you_at", "updated_at"]);
+    expect(reopened.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_design_records_pool'").get()).toBeUndefined();
+    expect(reopened.prepare("SELECT 1 FROM sqlite_master WHERE type = 'index' AND name = 'idx_design_records_key'").get()).toBeTruthy();
 
     const meta = await readDesignMeta(env);
     expect(meta["dsn-legacy/a"]).toMatchObject({ archived: true, dismissedNeedsYouAt: "2026-06-01T09:00:00.000Z" });
     expect(meta["dsn-legacy/a"]?.poolId).toBeUndefined();
     expect(meta["dsn-legacy/a"]?.noteId).toBeUndefined();
 
-    // Second reopen while targets remain missing is strictly idempotent (does not bump links_revision or wipe skipped rows).
+    // Second reopen is a zero-write idempotent fast path.
     const revBefore = reopened.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
     closeUnifiedDb(root, env);
     const reopenedAgain = openUnifiedDb(root, env);
     const revAfter = reopenedAgain.prepare("SELECT value FROM schema_meta WHERE key = 'links_revision'").get() as { value: string };
     expect(revAfter.value).toBe(revBefore.value);
-
-    // Once the missing project & task appear, reopening backfills `dsn-dangling/a` cleanly and clears its legacy columns!
-    const missingTaskId = "99999999-9999-4999-8999-999999999999";
-    reopenedAgain.prepare(
-      `INSERT INTO projects (id, name, color, sort_order, repo_ids_json, created_at, updated_at)
-       VALUES ('pool:missing', 'Recovered Pool', 'amber', 2, '[]', ?, ?)`,
-    ).run(now, now);
-    reopenedAgain.prepare(
-      `INSERT INTO tasks (id, board_id, position, kind, title, body, status, work_type, priority, pinned, revision, created_at, updated_at)
-       VALUES (?, '__inbox__', 1, 'task', 'Recovered Task', '', 'todo', 'requirement', 'normal', 0, 1, ?, ?)`,
-    ).run(missingTaskId, now, now);
-    closeUnifiedDb(root, env);
-    const reopenedAfterTargets = openUnifiedDb(root, env);
-    const linkIdxAfter = await new LinkStore({ file: path.join(root, "links.json"), env }).snapshotIndex();
-    expect(linkIdxAfter.projectByDesign.get("dsn-dangling/a")).toBe("pool:missing");
-    expect(linkIdxAfter.tasksByDesign.get("dsn-dangling/a")?.map(t => t.taskId)).toEqual([missingTaskId]);
-    const leftNonNull = reopenedAfterTargets
-      .prepare("SELECT COUNT(*) AS cnt FROM design_records WHERE pool_id IS NOT NULL OR note_id IS NOT NULL")
-      .get() as { cnt: number };
-    expect(leftNonNull.cnt).toBe(0);
   });
 });

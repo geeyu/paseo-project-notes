@@ -658,7 +658,7 @@ describe("lightbox zoom math, quick palette filtering, theme, and mobile/embed s
       snapshotPath: "designs/shop",
       exportPath: "designs/shop",
       workflow: {
-        state: "delivered",
+        state: "approved",
         activeBaseline: "v2.0",
         lastActor: "user",
         delivery: {

@@ -12,7 +12,7 @@
     "preview:build": "node scripts/preview.mjs",
     "preview:shots": "node scripts/shots.mjs",
     "build:client": "node scripts/build-client-chunks.mjs",
-    "build": "esbuild server/cli.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/notes.mjs --banner:js=\"#!/usr/bin/env node\nimport { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);\" --log-level=warning"
+    "build": "esbuild server/cli.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/notes.mjs --banner:js=\"#!/usr/bin/env node\nimport { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);\" --log-level=warning && esbuild server/cold-check-entry.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/cold-check.mjs --external:@getpaseo/plugin --external:@getpaseo/plugin/* --external:sharp --banner:js=\"import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);\" --log-level=warning && esbuild server/cold-export-entry.ts --bundle --platform=node --target=node22 --format=esm --outfile=bin/cold-export.mjs --external:@getpaseo/plugin --external:@getpaseo/plugin/* --external:sharp --banner:js=\"import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);\" --log-level=warning"
   },
   "dependencies": {
     "@hono/node-server": "^2.2.0",

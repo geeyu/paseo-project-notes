@@ -652,6 +652,174 @@ export function ActionMenu({ theme, title, open, onClose, actions }: { theme: Pl
   );
 }
 
+export interface UndoToastProps {
+  theme: PluginTheme;
+  visible: boolean;
+  message: string;
+  undoLabel: string;
+  onUndo: () => void | Promise<void>;
+  onDismiss: () => void;
+  busy?: boolean;
+  /** Auto-dismiss timeout in milliseconds (defaults to 5000ms). */
+  durationMs?: number;
+  /** Change key to reset the timer when a newer undoable action replaces an active toast. */
+  toastKey?: string | number;
+  /** Bottom floating offset in px (defaults to space.lg). */
+  bottomOffset?: number;
+  testID?: string;
+}
+
+/**
+ * Floating bottom soft-delete undo bar: auto-dismisses after 5s, clears/replaces timers cleanly,
+ * uses >= 44px touch targets, and stays free of horizontal overflow on 390px viewports.
+ */
+export function UndoToast({
+  theme,
+  visible,
+  message,
+  undoLabel,
+  onUndo,
+  onDismiss,
+  busy = false,
+  durationMs = 5000,
+  toastKey,
+  bottomOffset = space.lg,
+  testID = "undo-toast",
+}: UndoToastProps) {
+  const onDismissRef = useRef(onDismiss);
+  onDismissRef.current = onDismiss;
+  const timerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  const clearTimer = () => {
+    if (timerRef.current !== null) {
+      clearTimeout(timerRef.current);
+      timerRef.current = null;
+    }
+  };
+
+  useEffect(() => {
+    clearTimer();
+    if (!visible || busy || durationMs <= 0) return;
+    timerRef.current = setTimeout(() => {
+      timerRef.current = null;
+      onDismissRef.current();
+    }, durationMs);
+    return clearTimer;
+  }, [visible, busy, durationMs, message, toastKey]);
+
+  if (!visible) return null;
+
+  const { colors } = theme;
+  const accentText = toneColor(theme, "accent", "text");
+  const accentSoft = toneColor(theme, "accent", "soft");
+  const accentLine = toneColor(theme, "accent", "line");
+
+  const handleUndo = () => {
+    if (busy) return;
+    clearTimer();
+    void onUndo();
+  };
+
+  const handleDismiss = () => {
+    if (busy) return;
+    clearTimer();
+    onDismiss();
+  };
+
+  return (
+    <View
+      pointerEvents="box-none"
+      style={{
+        position: "absolute",
+        left: space.md,
+        right: space.md,
+        bottom: bottomOffset,
+        zIndex: Z_INDEX.POPOVER,
+        alignItems: "center",
+      }}
+    >
+      <View
+        testID={testID}
+        accessibilityRole="alert"
+        accessibilityLabel={message}
+        style={[
+          {
+            width: "100%",
+            maxWidth: 480,
+            minWidth: 0,
+            flexDirection: "row",
+            alignItems: "center",
+            gap: space.sm,
+            paddingLeft: space.md,
+            paddingRight: space.xs,
+            paddingVertical: space.xs,
+            borderRadius: radius.lg,
+            borderWidth: hairline,
+            borderColor: colors.border,
+            backgroundColor: colors.surface2,
+          },
+          elevationStyle("md", theme),
+        ]}
+      >
+        <Text
+          numberOfLines={2}
+          style={{ flex: 1, minWidth: 0, color: colors.foreground, fontSize: fontSize.small, fontWeight: "500", lineHeight: 19 }}
+        >
+          {message}
+        </Text>
+        <Pressable
+          testID={`${testID}-action`}
+          accessibilityRole="button"
+          accessibilityLabel={undoLabel}
+          accessibilityState={{ disabled: busy, busy }}
+          {...aria({ busy: busy || undefined })}
+          disabled={busy}
+          onPress={handleUndo}
+          style={state => {
+            const { pressed, hovered } = hoverable(state);
+            return {
+              flexShrink: 0,
+              minHeight: 44,
+              paddingHorizontal: space.md,
+              alignItems: "center",
+              justifyContent: "center",
+              borderRadius: radius.md,
+              borderWidth: hairline,
+              borderColor: accentLine,
+              backgroundColor: pressed || hovered ? colors.surface1 : accentSoft,
+              opacity: busy ? 0.55 : pressed ? 0.8 : 1,
+            };
+          }}
+        >
+          {busy
+            ? <ActivityIndicator size="small" color={accentText} />
+            : <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.small, fontWeight: "600" }}>{undoLabel}</Text>}
+        </Pressable>
+        <Pressable
+          testID={`${testID}-dismiss`}
+          accessibilityRole="button"
+          accessibilityLabel={t("kitUi.dismiss")}
+          accessibilityState={{ disabled: busy }}
+          disabled={busy}
+          onPress={handleDismiss}
+          style={state => ({
+            flexShrink: 0,
+            width: 44,
+            height: 44,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            backgroundColor: hoverable(state).pressed || hoverable(state).hovered ? colors.surface1 : "transparent",
+            opacity: busy ? 0.45 : 1,
+          })}
+        >
+          <Icon name="X" size={16} color={colors.foregroundMuted} />
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
 const INTL_CACHE_LIMIT = 8;
 interface LangFormatters {
   rtf: Intl.RelativeTimeFormat | null;

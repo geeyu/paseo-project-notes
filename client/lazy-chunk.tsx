@@ -1,4 +1,4 @@
-import { createElement, useEffect, useState, type ComponentType, type ReactNode } from "react";
+import { createElement, useEffect, useId, useState, type ComponentType, type ReactNode } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 import type { PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext } from "@getpaseo/plugin/client";
@@ -9,7 +9,7 @@ import { t as pluginT } from "../shared/text";
 import { deleteCachedChunkText, evalChunkFactory, fetchChunkText } from "./chunk-runtime";
 import { useI18n } from "./i18n-client";
 import { IconButton, space, toneColor } from "./kit";
-import { safeAreaComponent } from "./platform/overlay-portal";
+import { OverlayPortal, safeAreaComponent, useNativeOverlaySlot } from "./platform/overlay-portal";
 
 addDefaults({ kitLazy });
 
@@ -22,6 +22,8 @@ interface Options {
   /** The view's name in loading and error messages; a function follows the language. */
   label: string | (() => string);
   fallback?: (id: string, props: any) => ReactNode;
+  /** When true (or predicate returns true), mounts chunk load error UI inside OverlayPortal / NativeOverlayBoundary. */
+  portalError?: boolean | ((id: string, props: any) => boolean);
   /** The plugin's text (`createClientI18n`). The chunk waits for it, gets it, and its views redraw when it changes. */
   text?: TextSource;
 }
@@ -88,7 +90,9 @@ export type LazySurfaceFactory = ((id: string) => ComponentType<any>) & { dispos
 
 type DismissibleLazyProps = {
   open?: boolean;
+  manualOpen?: boolean;
   onClose?: () => void;
+  onManualClose?: () => void;
   onOpenChange?: (open: boolean) => void;
   theme?: PluginTheme;
 };
@@ -96,8 +100,24 @@ type DismissibleLazyProps = {
 function resolveLazyDismiss(props: DismissibleLazyProps | null | undefined): (() => void) | null {
   if (!props) return null;
   if (typeof props.onClose === "function") return () => props.onClose!();
+  if (typeof props.onManualClose === "function") return () => props.onManualClose!();
   if (typeof props.onOpenChange === "function") return () => props.onOpenChange!(false);
   return null;
+}
+
+function PortaledDialogFallback({
+  children,
+  onDismiss,
+}: {
+  children: ReactNode;
+  onDismiss?: () => void;
+}) {
+  const slotId = useId();
+  const hostedNatively = useNativeOverlaySlot(`lazy-dialog:${slotId}`, true, "MODAL", children, {
+    ...(onDismiss ? { onDismiss } : {}),
+  });
+  if (hostedNatively) return null;
+  return <OverlayPortal layer="MODAL">{children}</OverlayPortal>;
 }
 
 /** Safe dismissible loading fallback for lazy dialogs/modals so native users are never trapped while a chunk loads. */
@@ -107,19 +127,22 @@ export function LazyDialogLoadingFallback({
   open,
   onClose,
   onOpenChange,
+  portal = false,
 }: {
   theme?: PluginTheme;
   label?: string;
   open?: boolean;
   onClose?: () => void;
   onOpenChange?: (open: boolean) => void;
+  /** When true, mounts the loading sheet in `OverlayPortal` / `NativeOverlayBoundary` so sibling flex layouts never shift. */
+  portal?: boolean;
 }) {
   if (open === false) return null;
   const SafeContainer = safeAreaComponent();
   const colors = theme?.colors;
   const dismiss = resolveLazyDismiss({ onClose, onOpenChange });
   const closeLabel = pluginT("spacePanelUi.close");
-  return (
+  const body = (
     <SafeContainer style={{ flex: 1, backgroundColor: colors?.surface0 }}>
       {dismiss ? (
         <View
@@ -151,6 +174,10 @@ export function LazyDialogLoadingFallback({
       </View>
     </SafeContainer>
   );
+  if (portal) {
+    return <PortaledDialogFallback onDismiss={dismiss ?? undefined}>{body}</PortaledDialogFallback>;
+  }
+  return body;
 }
 
 /** Ordinary function components: screens, panels and timeline renderers all accept these without Suspense. */
@@ -174,9 +201,11 @@ export function lazySurfaces(client: PluginClientContext, options: Options): Laz
     const colors = dismissibleProps?.theme?.colors ?? ({} as Partial<PluginTheme["colors"]>);
     if (state.error) {
       if (dismissibleProps?.open === false) return null;
+      // Silent background / header-icon surfaces (fallback explicitly returns null) never inject error panes into parent layouts.
+      if (options.fallback && options.fallback(id, props) === null) return null;
       const SafeContainer = safeAreaComponent();
       const closeLabel = pluginT("spacePanelUi.close");
-      return (
+      const errorBody = (
         <SafeContainer style={{ flex: 1, backgroundColor: colors.surface0 }}>
           <View style={{ flex: 1, alignItems: "center", justifyContent: "center", gap: 12, padding: 16 }}>
             <Text selectable style={{ color: colors.foreground, textAlign: "center" }}>
@@ -207,10 +236,18 @@ export function lazySurfaces(client: PluginClientContext, options: Options): Laz
           </View>
         </SafeContainer>
       );
+      const shouldPortalError = typeof options.portalError === "function"
+        ? options.portalError(id, props)
+        : Boolean(options.portalError);
+      if (shouldPortalError) {
+        return <PortaledDialogFallback onDismiss={dismiss ?? undefined}>{errorBody}</PortaledDialogFallback>;
+      }
+      return errorBody;
     }
     if (options.fallback) {
       const custom = options.fallback(id, props);
-      return custom === null || custom === undefined ? null : <>{custom}</>;
+      if (custom === null) return null;
+      if (custom !== undefined) return <>{custom}</>;
     }
     if (dismiss) {
       return (

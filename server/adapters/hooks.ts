@@ -376,9 +376,7 @@ export function registerLifecycleHooks(server: PluginServerContext, container: P
                 }
 
                 // Collect up to 4 active or open-decision designs attached to this Space or its tasks.
-                const activeDesigns = spaceCtx.designs.filter(
-                  d => d.lifecycleState !== "delivered" || d.openDecisions > 0,
-                );
+                const activeDesigns = spaceCtx.designs;
                 totalActiveDesigns = activeDesigns.length;
                 for (const d of activeDesigns.slice(0, 4)) {
                   const safeDesignTitle = truncatePromptText(d.title, MAX_PROMPT_TITLE_CHARS);

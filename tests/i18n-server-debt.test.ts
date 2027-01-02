@@ -741,11 +741,10 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(en.wf1b.decisions.find((d) => d.id === "d-r1b01")?.status).toBe("open");
     expect(en.wf2a.state).toBe("approved");
     expect(en.wf2a.decisions.find((d) => d.id === "d-r2a01")?.status).toBe("open");
-    expect(en.wf2b.state).toBe("delivered");
+    expect(en.wf2b.state).toBe("drafting");
     expect(en.wf2b.decisions.find((d) => d.id === "d-r2b01")?.status).toBe("open");
     expect(en.wf3.state).toBe("approved");
-
-    expect(enAction(en.ids.t4)!.reason).toBe("All linked designs are verified and delivered; automatically closing task");
+    expect(enAction(en.ids.t4)).toBeUndefined();
 
     expect(en.wsRep1.actions.find((a) => a.id === en.ids.tWs1)?.reason).toBe(
       "Current session has code changes (1 file); automatically moved to in progress",
@@ -780,10 +779,10 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(zh.wf1b.state).toBe("in_review");
     expect(zh.wf2a.state).toBe("approved");
     expect(zh.wf2a.decisions.find((d) => d.id === "d-r2a01")?.status).toBe("open");
-    expect(zh.wf2b.state).toBe("delivered");
+    expect(zh.wf2b.state).toBe("drafting");
     expect(zh.wf2b.decisions.find((d) => d.id === "d-r2b01")?.status).toBe("open");
     expect(zh.wf3.state).toBe("approved");
-    expect(zhAction(zh.ids.t4)!.reason).toBe("关联设计稿已全部验收交付，自动收口任务状态");
+    expect(zhAction(zh.ids.t4)).toBeUndefined();
 
     expect(zh.wsRep1.actions.find((a) => a.id === zh.ids.tWs1)?.reason).toBe(
       "当前会话已有代码改动（1 个文件），自动推进为进行中",
@@ -1125,11 +1124,11 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
         ),
       );
 
-      // Reconciler advances approved -> delivered, then undoLastReconcile restores approved
+      // Reconciler records delivery proof on approved, then undoLastReconcile clears it
       await canvasStore.reconcileDesignWorkflow(
         root,
         slug,
-        { targetState: "delivered", actor: "reconciler", reason: "Auto delivered" },
+        { actor: "reconciler", reason: "Auto delivered", delivery: { summary: "Auto delivered" } },
         "2026-12-25T09:05:00.000Z",
         undefined,
         env,
@@ -1176,7 +1175,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(en.alreadyApprovedErr).toBe("INVALID_STATE: Design is already approved and cannot be approved again");
     expect(en.baselineMissingErr).toBe("BASELINE_NOT_FOUND: Official version v9.9 not found");
     expect(en.overwriteResolvedErr).toBe("DECISION_RESOLVED: Decision d-user was already resolved by the user and cannot be overwritten");
-    expect(en.undoReason).toBe("Undid automatic transition (approved → delivered)");
+    expect(en.undoReason).toBe("Undid automatic transition (approved → approved)");
     expect(en.revReason).toBe("Started new revision");
     for (const text of Object.values(en)) {
       expect(text.length).toBeGreaterThan(0);
@@ -1188,7 +1187,7 @@ describe("server i18n debt regression (English mode & bilingual share pages)", (
     expect(zh.blockingErr).toBe("BLOCKING_DECISIONS_OPEN: 存在未拍板的阻塞决策：d-blk01（Primary color）、d-blk02（Density）");
     expect(zh.decisionNotFound).toBe("DECISION_NOT_FOUND: 没有决策 d-missing");
     expect(zh.undoNone).toBe("INVALID_STATE: 没有可撤回的自动状态推进记录");
-    expect(zh.undoReason).toBe("撤回自动推进（approved → delivered）");
+    expect(zh.undoReason).toBe("撤回自动推进（approved → approved）");
     expect(zh.approveReason).toBe("锁定正式版 v1.0");
     expect(zh.revReason).toBe("发起新修订");
   });

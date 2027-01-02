@@ -13,7 +13,7 @@ import {
   type ReportOverview,
   type ReportStage,
   type ReportWorkflow,
-} from "../../shared/report";
+} from "../../shared/report-schema";
 import type { BoardItem } from "../../shared/schema";
 import { t } from "../../shared/text";
 import { readDesignState } from "../design-library";

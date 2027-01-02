@@ -1715,7 +1715,7 @@ describe("Slice C regressions (topbar currentVersionId + dirty, compare routing,
     const onClose = vi.fn();
     const onOpenCanvas = vi.fn();
     const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
-    const deliveredEntry: DesignLibraryEntryView = { ...entry, lifecycleState: "delivered" };
+    const deliveredEntry: DesignLibraryEntryView = { ...entry, lifecycleState: "approved", activeBaseline: "v1.0" };
     const renderer = await act(async () => create(
       createElement(QueryClientProvider, { client },
         createElement(DesignCardMenu, {
@@ -2136,8 +2136,8 @@ describe("Batch 1D P0 fixes (move edit mode, standalone safe CTA, 3-state conver
     expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "revising", workingVersion: "v1.1" })).toMatchObject({ label: "设计草稿", tone: "neutral" });
     expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "implementing", activeBaseline: "v1.0", needsDevSync: true })).toMatchObject({ label: "设计已确认 v1.0", tone: "success" });
     expect(designStatusBadge({ branch: null, commit: null, updatedAt: null, lifecycleState: "delivered", activeBaseline: "v2.0" })).toMatchObject({ label: "设计已确认 v2.0", tone: "success" });
-    expect(formatDesignPill({ lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1", needsDevSync: true })).toBe("设计 · 草稿");
-    expect(formatDesignPill({ lifecycleState: "delivered", activeBaseline: "v2.0", workingVersion: "v2.0", needsDevSync: false })).toBe("设计 · v2.0");
+    expect(formatDesignPill({ lifecycleState: "revising" as never, activeBaseline: "v1.0", workingVersion: "v1.1", needsDevSync: true })).toBe("设计 · 草稿");
+    expect(formatDesignPill({ lifecycleState: "delivered" as never, activeBaseline: "v2.0", workingVersion: "v2.0", needsDevSync: false })).toBe("设计 · v2.0");
     expect(designLifecycleLabel("revising")).toBe("草稿");
     expect(designLifecycleLabel("implementing")).toBe("已确认");
     expect(designLifecycleLabel("delivered")).toBe("已确认");

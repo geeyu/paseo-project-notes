@@ -103,9 +103,9 @@ describe("board card design pill and detail design list", () => {
       [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.1", needsDevSync: true }, "设计已确认 v1.1"],
       [{ ...statusBase, lifecycleState: "in_review", openDecisions: 2 }, "设计待确认 · 2 待拍板"],
       [{ ...statusBase, lifecycleState: "in_review", openDecisions: 0 }, "设计待确认"],
-      [{ ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" }, "设计草稿"],
+      [{ ...statusBase, lifecycleState: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" }, "设计草稿"],
       [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.0", needsDevSync: false }, "设计已确认 v1.0"],
-      [{ ...statusBase, lifecycleState: "delivered", activeBaseline: "v1.0" }, "设计已确认 v1.0"],
+      [{ ...statusBase, lifecycleState: "approved", activeBaseline: "v1.0" }, "设计已确认 v1.0"],
       [{ ...statusBase, lifecycleState: "drafting" }, "设计草稿"],
       [{ branch: "works", commit: "abcdef1234567890", updatedAt: null, title: "旧设计" }, "设计 · works · abcdef1"],
     ];
@@ -124,7 +124,7 @@ describe("board card design pill and detail design list", () => {
     await act(async () => {
       renderer = create(createElement(DesignListCard, {
         theme,
-        status: { ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" },
+        status: { ...statusBase, lifecycleState: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" },
         onOpen, onOpenReport,
       }));
     });
@@ -185,7 +185,7 @@ describe("board card design pill and detail design list", () => {
     expect(inReview.onOpenDesign).toHaveBeenCalledTimes(1);
     await act(async () => inReview.renderer.unmount());
 
-    const revising = await mountDetail({ ...statusBase, lifecycleState: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" });
+    const revising = await mountDetail({ ...statusBase, lifecycleState: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" });
     expect(labels(revising.renderer)).toContain("查看并确认修订");
     await press(revising.renderer, "查看并确认修订");
     expect(revising.onOpenDesign).toHaveBeenCalledTimes(1);

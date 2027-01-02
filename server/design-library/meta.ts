@@ -19,7 +19,7 @@ import {
   type ReportComment,
   type ReportOverview,
   type ReportStage,
-} from "../../shared/report";
+} from "../../shared/report-schema";
 import { t } from "../../shared/text";
 import { setDesignStateManual } from "../canvas/workflow-store";
 import type { DesignManifestData } from "../report/types";

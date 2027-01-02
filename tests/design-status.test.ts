@@ -88,7 +88,7 @@ describe("design status", () => {
       key,
       slug: "checkout",
       title: "结算页改版",
-      lifecycleState: "revising",
+      lifecycleState: "drafting",
       activeBaseline: "v1.0",
       workingVersion: "v1.1",
       openDecisions: 1,
@@ -169,16 +169,16 @@ describe("design status", () => {
       const service = new DesignStatusService({ root: () => root, links });
       const ref = designRef(dsnKey, "checkout");
 
-      // Legacy updateDesignMeta ignores noteId and never writes design_records.note_id.
+      // Legacy updateDesignMeta ignores noteId and design_records no longer carries retired note_id/pool_id/workflow_state columns.
       await updateDesignMeta(dsnKey, "checkout", { noteId: itemId }, env);
       expect((await readDesignMeta(env))[ref]?.noteId).toBeUndefined();
       expect(await service.status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
 
-      // Even if a raw legacy design_records.note_id column is populated directly in SQLite, both readDesignMeta and DesignStatusService ignore it.
       const db = openUnifiedDb(join(root, "plugin-data", "paseo-project-notes"), env);
-      db.prepare("UPDATE design_records SET note_id = ? WHERE id = ?").run(itemId, ref);
-      expect((await readDesignMeta(env))[ref]?.noteId).toBeUndefined();
-      expect(await service.status([itemId, otherId])).toEqual({ [itemId]: null, [otherId]: null });
+      const designCols = (db.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+      expect(designCols).not.toContain("note_id");
+      expect(designCols).not.toContain("pool_id");
+      expect(designCols).not.toContain("workflow_state");
 
       // Binding via entity_links (`design_task`) attaches the design to itemId.
       await links.setDesignTasks(ref, [itemId], "primary");

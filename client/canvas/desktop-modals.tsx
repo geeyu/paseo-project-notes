@@ -9,7 +9,7 @@ import { backdropColor, elevationStyle, fontSize, radius, SingleLineText, space,
 import { isWeb } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { queryKeys, usePluginQueryClient } from "../queries/keys";
-import { canvasReadDashboardRpc, canvasReadPoolsRpc, canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries } from "./desktop-meta-rpc";
+import { canvasReadDashboardRpc, canvasReadPoolsRpc, canvasUpdateDesignMetaRpc, invalidateCanvasMetaQueries, readCachedDashboard } from "./desktop-meta-rpc";
 import { WEB_SCROLL_Y } from "./shared-views";
 import { describeError, type CallRpc } from "./types";
 import type { WorkflowTranslate } from "./use-design-workflow";
@@ -269,16 +269,26 @@ export function DesktopMetaLinksModal({
     return () => { onBusyChange?.(false); };
   }, [open, saving, onBusyChange]);
 
+  const wasOpenRef = useRef(false);
+  const latestInitialRef = useRef({ currentPoolId, currentTaskIds });
+  latestInitialRef.current = { currentPoolId, currentTaskIds };
+
   useEffect(() => {
-    if (!open) return;
-    setDraftPoolId(currentPoolId);
-    setDraftTaskIds([...currentTaskIds]);
+    if (!open) {
+      wasOpenRef.current = false;
+      return;
+    }
+    const opening = !wasOpenRef.current;
+    wasOpenRef.current = true;
+    if (!opening) return;
+    setDraftPoolId(latestInitialRef.current.currentPoolId);
+    setDraftTaskIds([...latestInitialRef.current.currentTaskIds]);
     setTaskQuery("");
     setError(null);
     let alive = true;
     setLoading(true);
     const cachedTax = queryClient.getQueryData<{ pools?: PoolLite[] }>(queryKeys.taxonomy(hostId));
-    const cachedTasks = extractActiveTasks(queryClient.getQueryData<unknown>(queryKeys.dashboard(hostId)));
+    const cachedTasks = extractActiveTasks(readCachedDashboard(queryClient, hostId));
     if (cachedTax?.pools) setPools(cachedTax.pools);
     if (cachedTasks.length > 0) setTasks(cachedTasks);
     Promise.all([
@@ -295,7 +305,7 @@ export function DesktopMetaLinksModal({
       if (alive) setLoading(false);
     });
     return () => { alive = false; };
-  }, [callRpc, currentPoolId, currentTaskIds, hostId, open, queryClient]);
+  }, [callRpc, hostId, open, queryClient]);
 
   const filteredTasks = useMemo(() => {
     const q = taskQuery.trim().toLowerCase();

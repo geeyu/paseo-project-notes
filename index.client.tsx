@@ -6,11 +6,16 @@ import { LazyDialogLoadingFallback, createChunkLoader, lazySurfaces } from "./cl
 import { clearCachedChunkTexts } from "./client/chunk-runtime";
 import { resetPromptCache } from "./client/composer-cache";
 import { getClientChunk } from "./shared/ui-chunk";
+import { BOARD_TOOLS_CHUNK } from "./shared/generated/board-tools-chunk-manifest";
 import { COCKPIT_CHUNK } from "./shared/generated/cockpit-chunk-manifest";
 import { DIALOGS_CHUNK } from "./shared/generated/dialogs-chunk-manifest";
+import { GALLERY_CHUNK } from "./shared/generated/gallery-chunk-manifest";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
+import { SPACES_CHUNK } from "./shared/generated/spaces-chunk-manifest";
 import { UI_CHUNK } from "./shared/generated/ui-chunk-manifest";
+import { registerPnCoreModules } from "./client/pn-core";
+import type { BoardLazyChunks } from "./client/board-chunks";
 import { contributePromptPills } from "./client/composer-pills";
 import { contributeNativeHooks } from "./client/paseo-native-hooks";
 import { notesAttachmentSource } from "./shared/composer-boot";
@@ -92,27 +97,74 @@ function NotesSidebar({ currentScreen, openScreen, directory, theme }: PluginSid
 }
 
 export default function contribute(client: PluginClientContext) {
+  registerPnCoreModules();
   const i18n = createClientI18n(client);
   const lazy = lazySurfaces(client, { rpc: getClientChunk, manifest: UI_CHUNK, label: () => t("boot.name"), text: i18n });
+  const lazyGallery = lazySurfaces(client, {
+    rpc: getClientChunk,
+    manifest: GALLERY_CHUNK,
+    label: () => t("boot.name"),
+    text: i18n,
+    portalError: id => id !== "DesignGallery",
+    fallback: (id, props) => {
+      if (id === "DesignGallery") return undefined;
+      return (
+        <LazyDialogLoadingFallback
+          portal
+          theme={props?.theme}
+          label={t("boot.name")}
+          open={props?.open}
+          onClose={props?.onClose}
+          onOpenChange={props?.onOpenChange}
+        />
+      );
+    },
+  });
+  const lazySpaces = lazySurfaces(client, { rpc: getClientChunk, manifest: SPACES_CHUNK, label: () => t("boot.name"), text: i18n });
+  const lazyBoardTools = lazySurfaces(client, {
+    rpc: getClientChunk,
+    manifest: BOARD_TOOLS_CHUNK,
+    label: () => t("boot.name"),
+    text: i18n,
+    portalError: true,
+    fallback: (id, props) => {
+      if (id === "OnboardingGuide" && !props?.manualOpen) return null;
+      return (
+        <LazyDialogLoadingFallback
+          portal
+          theme={props?.theme}
+          label={t("boot.name")}
+          open={id === "OnboardingGuide" ? props?.manualOpen : props?.open}
+          onClose={id === "OnboardingGuide" ? props?.onManualClose : props?.onClose}
+          onOpenChange={props?.onOpenChange}
+        />
+      );
+    },
+  });
   const lazyCockpit = lazySurfaces(client, { rpc: getClientChunk, manifest: COCKPIT_CHUNK, label: () => t("boot.name"), text: i18n });
   const lazyDialogs = lazySurfaces(client, {
     rpc: getClientChunk,
     manifest: DIALOGS_CHUNK,
     label: () => t("boot.name"),
     text: i18n,
-    fallback: (_id, props) => (
-      <LazyDialogLoadingFallback
-        theme={props?.theme}
-        label={t("boot.name")}
-        open={props?.open}
-        onClose={props?.onClose}
-        onOpenChange={props?.onOpenChange}
-      />
-    ),
+    portalError: id => id !== "NoteDetail" && id !== "EditorForm" && id !== "DetailMarkButtons",
+    fallback: (id, props) => {
+      if (id === "DetailMarkButtons") return null;
+      if (id === "NoteDetail" || id === "EditorForm") return undefined;
+      return (
+        <LazyDialogLoadingFallback
+          portal
+          theme={props?.theme}
+          label={t("boot.name")}
+          open={props?.open}
+          onClose={props?.onClose}
+          onOpenChange={props?.onOpenChange}
+        />
+      );
+    },
   });
   const lazyPrompt = lazySurfaces(client, { rpc: getClientChunk, manifest: PROMPT_CHUNK, label: () => t("boot.promptsTitle"), text: i18n });
-  const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"),
-    text: { ready: () => Promise.resolve(), translator: () => i18n.translator(), subscribe: listener => i18n.subscribe(listener) } });
+  const quickChunk = createChunkLoader(client, { rpc: getClientChunk, manifest: QUICK_CHUNK, label: () => t("boot.name"), text: i18n });
   const actions = () => quickChunk.load() as unknown as Promise<QuickActions>;
 
   const openCockpit = (workspaceId: string, tab?: "space" | "global"): void => {
@@ -173,7 +225,28 @@ export default function contribute(client: PluginClientContext) {
     return createElement(Lazy, { ...props, services });
   };
 
-  const NotesSurface = withServices(lazy("notes"));
+  const boardChunks: BoardLazyChunks = {
+    DesignGallery: lazyGallery("DesignGallery"),
+    DesignCanvasOverlayHost: lazyGallery("DesignCanvasOverlayHost"),
+    DesignCardMenu: lazyGallery("DesignCardMenu"),
+    NewDesignDialog: lazyGallery("NewDesignDialog"),
+    SpacesGlobalView: lazySpaces("SpacesGlobalView"),
+    ArchivePanel: lazyBoardTools("ArchivePanel"),
+    TaxonomyManager: lazyBoardTools("TaxonomyManager"),
+    LaunchDialog: lazyBoardTools("LaunchDialog"),
+    ExportPanel: lazyBoardTools("ExportPanel"),
+    OnboardingGuide: lazyBoardTools("OnboardingGuide"),
+    NoteDetail: lazyDialogs("NoteDetail"),
+    DetailMarkButtons: lazyDialogs("DetailMarkButtons"),
+    EditorForm: lazyDialogs("EditorForm"),
+    WorkspaceBinder: lazyDialogs("WorkspaceBinder"),
+    ReparentPicker: lazyDialogs("ReparentPicker"),
+    QuickManager: lazyDialogs("QuickManager"),
+  };
+  const LazyNotesSurface = lazy("notes");
+  const NotesSurface = function NotesView(props: object) {
+    return createElement(LazyNotesSurface, { ...props, services, chunks: boardChunks });
+  };
   const LazyPromptScreen = lazyPrompt("prompts");
   const PromptScreen = withServices(function ConnectedPromptScreen(props: Record<string, unknown> & { services?: ResidentServices; host?: { id?: string } }) {
     const svc = props.services ?? services;
@@ -333,6 +406,9 @@ export default function contribute(client: PluginClientContext) {
       stopNativeHooks,
       ...removers.reverse(),
       () => (lazy as { dispose?: () => void }).dispose?.(),
+      () => (lazyGallery as { dispose?: () => void }).dispose?.(),
+      () => (lazySpaces as { dispose?: () => void }).dispose?.(),
+      () => (lazyBoardTools as { dispose?: () => void }).dispose?.(),
       () => (lazyCockpit as { dispose?: () => void }).dispose?.(),
       () => (lazyDialogs as { dispose?: () => void }).dispose?.(),
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),

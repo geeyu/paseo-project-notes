@@ -26,8 +26,8 @@ import type { Pool } from "../shared/taxonomy";
 import { createBoardActions, type PerformBoardWrite } from "./board-actions";
 import { runBulkBoardOperations } from "./board-bulk";
 import { errorText, isWorkItem, type BoardView } from "./board-selectors";
-import { editorFor, type Editor } from "./editor";
-import type { LaunchLinks } from "./launch-ui";
+import { editorFor, type Editor } from "./editor-draft";
+import type { LaunchLinks } from "./launch-chip";
 import type { TaskMutationService } from "./mutations/task-mutation-service";
 import type { DesignFocusRequest, DoneConfirmation, OverlayState } from "./overlay-state";
 import { invalidateProjectNotesQueries } from "./queries/keys";
@@ -115,6 +115,7 @@ export interface UseBoardControllerActionsInput {
     setCapturingInbox: Dispatch<SetStateAction<boolean>>;
     setOperationError: Dispatch<SetStateAction<string | null>>;
     setPendingKey: Dispatch<SetStateAction<string | null>>;
+    showUndoToast?: (message: string, onUndo: () => Promise<void>) => void;
   };
 }
 
@@ -140,7 +141,7 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
   const {
     switchView, openAgent, openWorkspace, setSelectedIds, bulkBusy, setBulkBusy,
     purging, setPurging, startingSpace, setStartingSpace, capturingInbox, setCapturingInbox,
-    setOperationError, setPendingKey,
+    setOperationError, setPendingKey, showUndoToast,
   } = ui;
 
   const moving = overlayState.sub?.kind === "popover" && overlayState.sub.target === "move"
@@ -592,7 +593,24 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
     ).then(result => {
       if (!result || !mounted.current) return;
       closeDetailIfKey(itemKey(item));
-      toast.show(t("board.trashed"), { variant: "success" });
+      if (showUndoToast) {
+        const deletedRevision =
+          result.item?.revision
+          ?? result.board?.items?.find(entry => entry.id === item.id)?.revision
+          ?? item.revision + 1;
+        showUndoToast(t("board.trashed"), async () => {
+          const restored = await perform(
+            item.projectId,
+            { type: "restore", id: item.id, expectedRevision: deletedRevision },
+            { key: itemKey(item) },
+          );
+          if (restored && mounted.current) {
+            toast.show(t("board.restoredKind", { kind: KIND_LABELS[item.kind] }), { variant: "success" });
+          }
+        });
+      } else {
+        toast.show(t("board.trashed"), { variant: "success" });
+      }
     }),
     restore: item => void perform(
       item.projectId,

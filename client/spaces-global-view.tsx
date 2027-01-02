@@ -44,7 +44,7 @@ import { buildDesignTitleMap } from "./primitives/task-detail-shared";
 import { cleanSummaryDisplay } from "./primitives/task-snapshot-card";
 import { StatusGlyph } from "./primitives/task-status";
 import { invalidateProjectNotesQueries } from "./queries/keys";
-import { NeedsYouStrip } from "./ui";
+import { NeedsYouStrip } from "./needs-you-strip";
 
 const TWO_COLUMN_MIN_WIDTH = 960;
 const MAX_VISIBLE_TASKS_PER_CARD = 6;

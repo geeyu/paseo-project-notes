@@ -1,6 +1,6 @@
 import { build, transform } from "esbuild";
 import { createHash } from "node:crypto";
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { readFile, writeFile, mkdir } from "node:fs/promises";
 import { dirname, join, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
@@ -20,12 +20,57 @@ export const root = join(import.meta.dirname, "..");
 export const HOST_EXTERNALS = [
   "@getpaseo/plugin",
   "@getpaseo/plugin/*",
+  "@pn/core/*",
+  "@pn/canvas-shared/*",
   "@tanstack/react-query",
   "react",
   "react/*",
   "react-native",
   "zod",
 ];
+
+/** Canonical virtual `@pn/core/*` module map hosted once in `index.client.tsx` and externalized across all lazy chunks. */
+export const PN_CORE_MANIFEST = JSON.parse(
+  readFileSync(join(root, "shared", "pn-core-manifest.json"), "utf8"),
+);
+
+/** Lazy virtual `@pn/canvas-shared/*` module map hosted once in `canvas-shared-chunk` and externalized across canvas chunks. */
+export const PN_CANVAS_SHARED_MANIFEST = JSON.parse(
+  readFileSync(join(root, "shared", "pn-canvas-shared-manifest.json"), "utf8"),
+);
+
+export const CANVAS_SHARED_CONSUMERS = new Set([
+  "canvas",
+  "design-desktop",
+  "design-desktop-modes",
+  "design-mobile",
+]);
+
+/**
+ * Rewrites relative imports of modules listed in `shared/pn-core-manifest.json` to external `require("@pn/core/<id>")`
+ * calls so every lazy chunk reuses the single resident copy hosted by `index.client.tsx`.
+ */
+export function createPnCoreExternalPlugin(base = root, manifest = PN_CORE_MANIFEST) {
+  const absToVirtual = new Map();
+  for (const [virtualId, relPath] of Object.entries(manifest)) {
+    const absPath = resolve(base, relPath);
+    absToVirtual.set(absPath, virtualId);
+    const noExt = absPath.replace(/\.(?:tsx?|mts|cts|mjs|cjs|js|jsx)$/, "");
+    absToVirtual.set(noExt, virtualId);
+  }
+  return {
+    name: "pn-core-external",
+    setup(pluginBuild) {
+      pluginBuild.onResolve({ filter: /^\./ }, (args) => {
+        if (args.kind === "entry-point" || !args.resolveDir) return null;
+        const candidate = resolve(args.resolveDir, args.path);
+        const direct = absToVirtual.get(candidate) ?? absToVirtual.get(join(candidate, "index"));
+        if (!direct) return null;
+        return { path: direct, external: true };
+      });
+    },
+  };
+}
 
 /**
  * Top-level locale namespaces proven by source audit to be used exclusively on the server / CLI
@@ -376,6 +421,10 @@ export async function buildIframeRuntimes(base = root) {
 
 /** Bundles one manifest entry and returns the exact text the host serves plus its manifest. */
 export async function renderChunk(chunk, base = root) {
+  const basePlugins = [createPnCoreExternalPlugin(base, PN_CORE_MANIFEST)];
+  if (CANVAS_SHARED_CONSUMERS.has(chunk.name)) {
+    basePlugins.push(createPnCoreExternalPlugin(base, PN_CANVAS_SHARED_MANIFEST));
+  }
   const buildOptions = {
     absWorkingDir: base,
     entryPoints: [chunk.entry],
@@ -390,6 +439,7 @@ export async function renderChunk(chunk, base = root) {
     jsx: "automatic",
     charset: "utf8",
     external: HOST_EXTERNALS,
+    plugins: basePlugins,
     metafile: true,
     logLevel: "warning",
   };
@@ -415,14 +465,23 @@ export async function renderChunk(chunk, base = root) {
       || inputFiles.some((rel) =>
         /^client\/canvas\/.*load.*\.tsx?$/i.test(rel)
         && rel !== "client/canvas/load-canvas-chunk.ts"
+        && rel !== "client/canvas/load-desktop-modes-chunk.ts"
         && rel !== "client/canvas/runtime-loader.ts",
       );
     const loadsCanvasChunk = inputFiles.includes("client/canvas/load-canvas-chunk.ts");
+    const loadsDesktopModesChunk = inputFiles.includes("client/canvas/load-desktop-modes-chunk.ts");
     const childEntries = [];
     if (loadsDesignChunks) {
-      childEntries.push("design-desktop-chunk.client.tsx", "design-mobile-chunk.client.tsx", "canvas-chunk.client.tsx");
-    } else if (loadsCanvasChunk) {
-      childEntries.push("canvas-chunk.client.tsx");
+      childEntries.push(
+        "canvas-shared-chunk.client.tsx",
+        "design-desktop-chunk.client.tsx",
+        "design-desktop-modes-chunk.client.tsx",
+        "design-mobile-chunk.client.tsx",
+        "canvas-chunk.client.tsx",
+      );
+    } else {
+      if (loadsCanvasChunk) childEntries.push("canvas-chunk.client.tsx");
+      if (loadsDesktopModesChunk) childEntries.push("design-desktop-modes-chunk.client.tsx");
     }
     if (childEntries.length > 0) {
       const mergedInputs = new Set(inputFiles);
@@ -443,11 +502,38 @@ export async function renderChunk(chunk, base = root) {
       const parsed = JSON.parse(await readFile(resolve(base, rel), "utf8"));
       for (const key of Object.keys(parsed)) knownKeys.add(key);
     }
-    // The desktop chunk passes its canvas translator into the lazily fetched canvas chunk at runtime.
+    // Canvas shared chunk (or desktop chunk) passes its canvas translator into all canvas consumer chunks at runtime.
+    const canvasChildEntries = [];
+    if (chunk.name === "canvas-shared") {
+      canvasChildEntries.push(
+        "canvas-chunk.client.tsx",
+        "design-desktop-chunk.client.tsx",
+        "design-desktop-modes-chunk.client.tsx",
+        "design-mobile-chunk.client.tsx",
+      );
+    } else {
+      if (inputFiles.includes("client/canvas/load-canvas-chunk.ts")) {
+        canvasChildEntries.push("canvas-chunk.client.tsx");
+      }
+      if (inputFiles.includes("client/canvas/load-desktop-modes-chunk.ts")) {
+        canvasChildEntries.push("design-desktop-modes-chunk.client.tsx");
+      }
+      if (CANVAS_SHARED_CONSUMERS.has(chunk.name)) {
+        canvasChildEntries.push("canvas-shared-chunk.client.tsx");
+      }
+    }
     let canvasSourceInputs = inputFiles;
-    if (inputFiles.includes("client/canvas/load-canvas-chunk.ts") && existsSync(resolve(base, "canvas-chunk.client.tsx"))) {
-      const lazyCanvas = await build({ ...buildOptions, entryPoints: ["canvas-chunk.client.tsx"], metafile: true });
-      canvasSourceInputs = [...new Set([...inputFiles, ...Object.keys(lazyCanvas.metafile.inputs)])];
+    if (canvasChildEntries.length > 0) {
+      const merged = new Set(inputFiles);
+      for (const childEntry of canvasChildEntries) {
+        if (childEntry === chunk.entry || !existsSync(resolve(base, childEntry))) continue;
+        const childPlugins = childEntry === "canvas-shared-chunk.client.tsx"
+          ? [createPnCoreExternalPlugin(base, PN_CORE_MANIFEST)]
+          : [createPnCoreExternalPlugin(base, PN_CORE_MANIFEST), createPnCoreExternalPlugin(base, PN_CANVAS_SHARED_MANIFEST)];
+        const lazyChild = await build({ ...buildOptions, plugins: childPlugins, entryPoints: [childEntry], metafile: true });
+        for (const rel of Object.keys(lazyChild.metafile.inputs)) merged.add(rel);
+      }
+      canvasSourceInputs = [...merged];
     }
     canvasLocaleUsage = await collectCanvasLocaleUsage(base, canvasSourceInputs, knownKeys);
   }
@@ -456,7 +542,7 @@ export async function renderChunk(chunk, base = root) {
     result = await build({
       ...buildOptions,
       metafile: false,
-      plugins: [createLocalePrunePlugin({ shared: sharedLocaleUsage, canvas: canvasLocaleUsage })],
+      plugins: [...basePlugins, createLocalePrunePlugin({ shared: sharedLocaleUsage, canvas: canvasLocaleUsage })],
     });
   }
 

@@ -26,11 +26,11 @@ import { t } from "../../shared/text";
 import { assertSafeSegment, copyDesignTree, DesignLibrary, REPORT_LIBRARY_KEY } from "../design-library";
 import { LinkStore } from "../links";
 import {
-  ensureHubServer,
   listShareHostCandidates,
   readShareConfig,
   selectReportHost,
-} from "../report-server";
+} from "../report-server/config";
+import { ensureHubServer } from "../report-server/hub-process";
 import { paseoHome } from "../store";
 import {
   activateExportRecord,

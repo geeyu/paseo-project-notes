@@ -754,7 +754,7 @@ export function versionMetaOf(design: ReportDesign): ShareVersionMeta {
   const branch = rawBranch && rawBranch.toLowerCase() !== "main" ? rawBranch : null;
   const isPrimary = wf?.isPrimaryVersion === true;
   const statusVersion = (wf?.activeBaseline ?? wf?.workingVersion ?? "").trim();
-  const statusShowsVersion = wf?.state === "approved" || wf?.state === "implementing" || wf?.state === "delivered";
+  const statusShowsVersion = wf?.state === "approved";
   const duplicatedInStatus = Boolean(statusShowsVersion && versionLabel && statusVersion && versionLabel === statusVersion);
   return { versionLabel, branch, isPrimary, duplicatedInStatus };
 }

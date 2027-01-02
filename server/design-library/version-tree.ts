@@ -802,11 +802,11 @@ export function forkVersionNode(
     if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
     const nowIso = opts.nowIso ?? new Date().toISOString();
     let current = await readWorkflowStrict(resolved, nowIso);
-    const isAgentLockedState = current.state === "approved" || current.state === "implementing" || current.state === "delivered";
+    const isAgentLockedState = current.state === "approved";
     if (opts.createdBy === "agent" && (isAgentLockedState || current.userLockedState === true)) {
       throw workflowRuleError(
         "FORBIDDEN_AGENT_ACTION",
-        "Agents cannot fork an approved, implementing, delivered, or user-locked design version",
+        "Agents cannot fork an approved or user-locked design version",
       );
     }
     let derived = deriveVersionTree(current);
@@ -905,10 +905,7 @@ export function forkVersionNode(
           createdBy: actor,
         });
 
-        const nextState: DesignLifecycleState =
-          current.state === "approved" || current.state === "implementing" || current.state === "delivered"
-            ? "drafting"
-            : current.state;
+        const nextState: DesignLifecycleState = current.state === "approved" ? "drafting" : current.state;
         const stateChanged = nextState !== current.state;
         const nextWorkflow = await persistWorkflow(resolved, {
           ...current,
@@ -976,11 +973,11 @@ export function switchVersionNode(
     if (!info?.isDirectory()) throw new Error(`Design directory not found: ${designDir}`);
     const nowIso = opts.nowIso ?? new Date().toISOString();
     let current = await readWorkflowStrict(resolved, nowIso);
-    const isAgentLockedState = current.state === "approved" || current.state === "implementing" || current.state === "delivered";
+    const isAgentLockedState = current.state === "approved";
     if (opts.createdBy === "agent" && (isAgentLockedState || current.userLockedState === true)) {
       throw workflowRuleError(
         "FORBIDDEN_AGENT_ACTION",
-        "Agents cannot switch versions on an approved, implementing, delivered, or user-locked design",
+        "Agents cannot switch versions on an approved or user-locked design",
       );
     }
     let derived = deriveVersionTree(current);
@@ -1034,9 +1031,7 @@ export function switchVersionNode(
     const persistWorkflow = opts.writeWorkflow ?? writeWorkflowSafe;
     const actor = opts.createdBy ?? "user";
     const nextState: DesignLifecycleState =
-      (current.state === "approved" || current.state === "implementing" || current.state === "delivered") && !targetNode.approved
-        ? "drafting"
-        : current.state;
+      current.state === "approved" && !targetNode.approved ? "drafting" : current.state;
     const stateChanged = nextState !== current.state;
     const nextWorkflow = await withSnapshotCheckout(targetDir, resolved, async () => {
       const saved = await persistWorkflow(resolved, {

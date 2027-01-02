@@ -179,7 +179,9 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
     [updateFields],
   );
 
-  const deleteTask = useCallback(async (item: TaskMutationTarget): Promise<boolean> => {
+  const deleteTaskWithRevision = useCallback(async (
+    item: TaskMutationTarget,
+  ): Promise<{ ok: true; revision: number } | { ok: false }> => {
     const { callRpc, queryClient, hostId } = depsRef.current;
     try {
       const result = await service.writeBoard({
@@ -204,12 +206,55 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
         invalidate: { itemId: item.id },
         extraInvalidateItemIds: item.parentId ? [item.parentId] : undefined,
       });
-      if (!result) return false;
+      if (!result) return { ok: false };
       if (mountedRef.current) depsRef.current.onMutated?.();
-      return true;
+      const postRevision =
+        result.item?.revision
+        ?? result.response.board?.items?.find(entry => entry.id === item.id)?.revision
+        ?? item.revision + 1;
+      return { ok: true, revision: postRevision };
     } catch (error) {
       reportError(error);
-      return false;
+      return { ok: false };
+    }
+  }, [service, reportError]);
+
+  const deleteTask = useCallback(async (item: TaskMutationTarget): Promise<boolean> => {
+    const res = await deleteTaskWithRevision(item);
+    return res.ok;
+  }, [deleteTaskWithRevision]);
+
+  const restoreTask = useCallback(async (
+    projectId: string,
+    itemId: string,
+    expectedRevision: number,
+    extra?: { parentId?: string | null },
+  ): Promise<BoardItem | null> => {
+    const { callRpc, queryClient, hostId } = depsRef.current;
+    try {
+      const result = await service.writeBoard({
+        queryClient,
+        hostId,
+        projectId,
+        queueKey: itemId,
+        requestPrefix: "restore",
+        dedupe: true,
+        compactResponse: true,
+        execute: writeBoardExecutorFromCallRpc(callRpc),
+        operation: {
+          type: "restore",
+          id: itemId,
+          expectedRevision,
+        },
+        invalidate: { itemId },
+        extraInvalidateItemIds: extra?.parentId ? [extra.parentId] : undefined,
+      });
+      if (!result) return null;
+      if (mountedRef.current) depsRef.current.onMutated?.();
+      return result.item ?? result.response.board?.items?.find(entry => entry.id === itemId) ?? null;
+    } catch (error) {
+      reportError(error);
+      return null;
     }
   }, [service, reportError]);
 
@@ -286,6 +331,8 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
       demote,
       moveToPool,
       deleteTask,
+      deleteTaskWithRevision,
+      restoreTask,
       undoAutoTransition,
       createSubtask,
       busyIds,
@@ -298,6 +345,8 @@ export function useTaskMutations(deps: UseTaskMutationsDeps) {
       demote,
       moveToPool,
       deleteTask,
+      deleteTaskWithRevision,
+      restoreTask,
       undoAutoTransition,
       createSubtask,
       busyIds,

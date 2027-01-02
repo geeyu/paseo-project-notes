@@ -6,17 +6,16 @@ import {
   ancestorChain,
   indexWorkTreeRollups,
 } from "../../../shared/tree";
-import { computeDesignDiffForDir } from "../../canvas/baseline-diff";
 import * as canvasStore from "../../canvas/store";
+import { loadColdCheck } from "../../cold-loader";
 import {
   listRevisionSnapshots,
   readDesignMeta,
-  readDesignState,
   type DesignMeta,
 } from "../../design-library";
+import { readDesignStateWithComments } from "../../design-library/meta";
 import { resolveEffectiveDesignArchived } from "../../projections/design-catalog-projection";
 import { spaceContextProjection } from "../../projections/space-context-projection";
-import { readDesignComments } from "../../report";
 import { readTaskSummariesForBoard } from "../../store/summaries";
 import { getDefaultWorkspaceTitleCache } from "../../workspace-titles";
 import {
@@ -160,15 +159,15 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
   if (input.entity === "design") {
     const resolved = await resolveDesign(runtime, input.id, ctx);
     const wantDiff = include.has("diff") || input.diffFrom !== undefined || input.diffTo !== undefined;
-    const [manifestRead, state, comments, tweaks, linkIndex, meta, revisions] = await Promise.all([
+    const [manifestRead, state, tweaks, linkIndex, meta, revisions] = await Promise.all([
       canvasStore.readManifest(resolved.dir, resolved.slug, resolved.key, runtime.env),
-      readDesignState(resolved.dir),
-      readDesignComments(resolved.dir).catch(() => []),
+      readDesignStateWithComments(resolved.dir),
       canvasStore.readTweakValues(resolved.dir, resolved.slug, resolved.key, runtime.env).catch(() => ({})),
       runtime.links.snapshotIndex().catch(() => null),
       readDesignMeta(runtime.env).catch((): Record<string, DesignMeta> => ({})),
       wantDiff ? listRevisionSnapshots(resolved.dir).catch(() => []) : Promise.resolve([]),
     ]);
+    const comments = state.comments;
     const manifest = manifestRead.manifest;
     const openComments = comments.filter(c => c.status !== "resolved");
     const entryMeta = meta[resolved.designId];
@@ -187,7 +186,12 @@ export async function get(runtime: AdminRuntime, raw: PmGetInput, ctx: AdminCont
     const spaceIds = linkIndex?.spacesByDesign.get(resolved.designId) ?? [];
     const fallbackSpaceProject = spaceIds.map(wsId => linkIndex?.projectBySpace.get(wsId) ?? null).find(pid => Boolean(pid)) ?? null;
     const diff = wantDiff
-      ? await computeDesignDiffForDir(resolved.dir, {
+      ? await (
+          await loadColdCheck({
+            ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+            ...(runtime.env ? { env: runtime.env } : {}),
+          })
+        ).computeDesignDiffForDir(resolved.dir, {
           activeBaseline: state.workflow.activeBaseline,
           availableBaselines: state.workflow.baselines.map(b => b.version),
           availableRevisions: revisions.map(r => r.id),

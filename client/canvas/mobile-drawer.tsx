@@ -167,6 +167,8 @@ export interface MobileNavDrawerProps {
   view: DesignView;
   active: MobileCanvasMode | null;
   openDecisions: number;
+  isReadOnly?: boolean;
+  onEditArtboard?(artboard: DesignView["artboards"][number]): void;
   onClose(): void;
   onSelectOverview(): void;
   onSelectArtboard(id: string): void;
@@ -181,6 +183,8 @@ export function MobileNavDrawer({
   view,
   active,
   openDecisions,
+  isReadOnly = false,
+  onEditArtboard,
   onClose,
   onSelectOverview,
   onSelectArtboard,
@@ -245,14 +249,15 @@ export function MobileNavDrawer({
   const artboardRow = (artboard: DesignView["artboards"][number]) => {
     const selected = active?.kind === "artboard" && active.id === artboard.id;
     const openCount = openByArtboard.get(artboard.id) ?? 0;
-    return (
+    const showEdit = !isReadOnly && Boolean(onEditArtboard);
+    const selectButton = (
       <Pressable
-        key={artboard.id}
+        key={showEdit ? undefined : artboard.id}
         accessibilityRole="button"
         accessibilityLabel={t("showArtboard", { title: artboard.title })}
         accessibilityState={{ selected }}
         onPress={() => onSelectArtboard(artboard.id)}
-        style={({ pressed }) => rowStyle(selected, pressed)}
+        style={({ pressed }) => ({ ...rowStyle(selected, pressed), ...(showEdit ? { flex: 1, minWidth: 0 } : {}) })}
       >
         <View style={{ flex: 1, minWidth: 0, gap: 2 }}>
           <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>
@@ -270,6 +275,31 @@ export function MobileNavDrawer({
         ) : null}
         {selected ? <Icon name="Check" size={15} color={toneColor(theme, "accent", "mark")} /> : null}
       </Pressable>
+    );
+    if (!showEdit) return selectButton;
+    return (
+      <View key={artboard.id} style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+        {selectButton}
+        <Pressable
+          testID={`mobile-drawer-edit-artboard-${artboard.id}`}
+          accessibilityRole="button"
+          accessibilityLabel={`${t("mobileEditArtboard")} ${artboard.title}`}
+          onPress={() => onEditArtboard!(artboard)}
+          style={({ pressed }) => ({
+            width: 44,
+            height: 44,
+            flexShrink: 0,
+            alignItems: "center",
+            justifyContent: "center",
+            borderRadius: radius.md,
+            borderWidth: 1,
+            borderColor: colors.border,
+            backgroundColor: pressed ? colors.surface2 : colors.surface1,
+          })}
+        >
+          <Icon name="Pencil" size={15} color={colors.foregroundMuted} />
+        </Pressable>
+      </View>
     );
   };
 

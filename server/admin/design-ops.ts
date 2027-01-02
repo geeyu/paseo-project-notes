@@ -33,10 +33,8 @@ import { effectiveItemPoolId } from "../../shared/display-labels";
 import { designRef } from "../../shared/links";
 import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { t } from "../../shared/text";
-import { checkPages, summarizeFindingsByCategory, type Finding, type FindingCategory } from "../canvas/check";
-import { collectDesignCheckSources, missingFilesToFindings } from "../canvas/check-sources";
-import { UI_TOKEN_PRESET_CSS, type UiTokenTheme } from "../canvas/color-gate";
-import { compressToWebp } from "../canvas/compress";
+import type { Finding, FindingCategory } from "../canvas/check";
+import type { UiTokenTheme } from "../canvas/generated-presets";
 import {
   designAuthoringGuide,
   designGuide,
@@ -45,6 +43,7 @@ import {
   type DesignCheckFixSummaryItem,
 } from "../canvas/guide";
 import * as canvasStore from "../canvas/store";
+import { loadColdCheck, loadColdExport } from "../cold-loader";
 import {
   forkVersionNode,
   readDesignMeta,
@@ -56,7 +55,8 @@ import {
 } from "../design-library";
 import { isSensitivePath, isSensitiveRealPath } from "../sensitive-path";
 import { generateDesignKey } from "../links";
-import { listExportRecords, publishReport, reportRoot, stopExport } from "../report";
+import { listExportRecords } from "../report/export-store";
+import { reportRoot } from "../report/types";
 import { DesignWorkflowService } from "../services/design-workflow-service";
 import { pluginDataRoot } from "../store";
 import { enqueueUnifiedDbWrite, openUnifiedDb, unifiedDbPath, withUnifiedTx } from "../unified-db";
@@ -258,6 +258,10 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     await writeFile(path.join(dir, README_FILE), designGuide(archetype), "utf8");
     if (input.theme) {
+      const { UI_TOKEN_PRESET_CSS } = await loadColdExport({
+        ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+        ...(runtime.env ? { env: runtime.env } : {}),
+      });
       await writeFile(path.join(dir, "tokens.css"), UI_TOKEN_PRESET_CSS[input.theme], "utf8");
     }
     for (const artboard of manifest.artboards) {
@@ -622,6 +626,10 @@ export async function mutateDesign(
   for (let n = 2; existingIds.has(id); n++) id = `${referenceArtboardId(input.title)}-${n}`;
   const pluginDirs = await runtime.resolvePluginDirs().catch(() => []);
   const outFile = path.join(resolved.dir, "references", `${id}.webp`);
+  const { compressToWebp } = await loadColdExport({
+    ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+    ...(runtime.env ? { env: runtime.env } : {}),
+  });
   const compressed = await compressToWebp(realSource, outFile, { pluginDirs, allowOriginalFallback: true });
   if (compressed.width < 160 || compressed.width > 4096 || compressed.height < 120 || compressed.height > 8192) {
     await rm(outFile, { force: true }).catch(() => undefined);
@@ -661,6 +669,15 @@ export async function checkDesign(runtime: AdminRuntime, raw: AdminDesignCheckIn
     if (!board) throw new AdminError("NOT_FOUND", `Artboard not found: ${input.artboardId}`);
     artboardFile = board.file;
   }
+  const {
+    checkPages,
+    summarizeFindingsByCategory,
+    collectDesignCheckSources,
+    missingFilesToFindings,
+  } = await loadColdCheck({
+    ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+    ...(runtime.env ? { env: runtime.env } : {}),
+  });
   const collected = await collectDesignCheckSources(resolved.dir, read.manifest);
   const archetype = effectiveDesignArchetype(read.manifest);
   const categoryFilter = input.categories?.length ? new Set<FindingCategory>(input.categories) : null;
@@ -719,10 +736,18 @@ export async function shareDesign(runtime: AdminRuntime, raw: AdminDesignShareIn
     return { exports: exports.sort((a, b) => b.createdAt.localeCompare(a.createdAt)) };
   }
   if (input.action === "stop") {
+    const { stopExport } = await loadColdExport({
+      ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+      ...(runtime.env ? { env: runtime.env } : {}),
+    });
     return stopExport(input.exportId, { root });
   }
   const resolved = await resolveDesign(runtime, input.designId, ctx);
   const cliPath = runtime.cliPath ?? (runtime.resolveCliPath ? await runtime.resolveCliPath().catch(() => null) : null);
+  const { publishReport } = await loadColdExport({
+    ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+    ...(runtime.env ? { env: runtime.env } : {}),
+  });
   return publishReport({
     root,
     env: runtime.env,

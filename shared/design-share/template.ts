@@ -134,7 +134,7 @@ function renderOverviewHtml(
   const outOfScope = overview?.outOfScope?.length ? overview.outOfScope : overview?.nonGoals ?? [];
   const cards: string[] = [];
 
-  const delivery = design.workflow?.state === "delivered" ? design.workflow.delivery : null;
+  const delivery = design.workflow?.delivery ?? null;
   if (delivery) {
     const actorKey = actorLabelKey(delivery.actor ?? design.workflow?.lastActor);
     const metaItems: string[] = [];

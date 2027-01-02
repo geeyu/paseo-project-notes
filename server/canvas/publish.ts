@@ -1,6 +1,6 @@
 import { access, stat } from "node:fs/promises";
 import path from "node:path";
-import { type PublishedReport, publishedReportSchema } from "../../shared/canvas/rpc";
+import { type PublishedReport, publishedReportSchema } from "../../shared/canvas/publish-schema";
 import {
   publishReport, reportRoot, type PublishedDesignReport, type PublishReportOptions,
 } from "../report";

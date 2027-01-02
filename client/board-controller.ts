@@ -13,7 +13,7 @@ import { NO_REPO_ID, orchestrateRpc, unbindWorkspaceRpc } from "../shared/launch
 import { collectTags } from "../shared/organize";
 import { promptsReadRpc, type PromptItem, type PromptsFile } from "../shared/prompts";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
-import { designLibraryListRpc, reportExportRpc, reportListRpc } from "../shared/report-rpc";
+import { designLibraryListRpc, designLibraryUpdateMetaRpc, reportExportRpc, reportListRpc } from "../shared/report-rpc";
 import {
   defaultShareHostConfig, toReportExportRpcInput,
   type AttachedReportSummary, type DesignLibraryEntryView, type ExportRecord, type ShareHostCandidate, type ShareHostConfig,
@@ -23,7 +23,14 @@ import { readTaxonomyRpc, writeTaxonomyRpc, type Pool, type SavedFilter, type Ta
 import { indexWorkTreeRollups } from "../shared/tree";
 import type { AgentDirectory } from "./agent-directory";
 import type { PerformBoardWrite } from "./board-actions";
-import type { BoardActionsContextValue, BoardDataContextValue, BoardOverlayContextValue } from "./board-context";
+import type {
+  BoardActionsContextValue,
+  BoardDataContextValue,
+  BoardOverlayContextValue,
+  BoardOverlayStatusContextValue,
+  BoardUiStateContextValue,
+  BoardUndoToastState,
+} from "./board-context";
 import { useBoardControllerActions } from "./board-controller-actions";
 import { useBoardQuickPrompts } from "./board-quick";
 import {
@@ -34,10 +41,10 @@ import {
   selectedItemsOf, splitItems, syncStateOf, unavailableText, type BoardView,
 } from "./board-selectors";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
-import type { Editor } from "./editor";
-import { copyShareUrl, displayShareUrl } from "./export";
+import type { Editor } from "./editor-draft";
+import { copyShareUrl, displayShareUrl } from "./share-url";
 import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
-import { useLaunchLinks } from "./launch-ui";
+import { useLaunchLinks } from "./launch-chip";
 import { getTaskMutationService, nextMutationRequestId } from "./mutations/task-mutation-service";
 import {
   activeDesignFocus, createInitialOverlayState, isAnyOverlayOpen, isPoolManagerOpen, isPrimaryOverlayBlocked,
@@ -48,6 +55,7 @@ import {
 } from "./primitives/host-bridge";
 import { invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 import { shouldConfirmMarkDone } from "./queries/use-task-mutations";
+import type { QuickEntry } from "../shared/quick";
 import type { QuickStore } from "./quick-store";
 import type { NotesFilters } from "./store";
 import type { DashboardData } from "./sync";
@@ -86,6 +94,7 @@ const NO_FILTERS: SavedFilter[] = [];
 const NO_DESIGNS: DesignLibraryEntryView[] = [];
 const NO_ATTACHED_REPORTS: AttachedReportSummary[] = [];
 const NO_PROMPTS: PromptItem[] = [];
+const NO_QUICK: readonly QuickEntry[] = [];
 const NO_INBOX_SPACES: readonly SpaceInboxEntry[] = [];
 const EMPTY_NEEDS_IDS: ReadonlySet<string> = new Set();
 const NEEDS_PHASES = new Set(["needs", "check", "failed"]);
@@ -94,17 +103,39 @@ const QUERY_OPTS = { retry: false, refetchOnWindowFocus: false } as const;
 
 const WB_KEYS = [
   "view", "poolId", "needsOnly", "workType", "priority", "boardLayout",
-  "boardFlatMode", "treeIncludeInbox", "filterBarOpen", "search", "includeTrash", "kind",
+  "boardFlatMode", "treeIncludeInbox", "includeTrash", "kind",
 ] as const;
 type WbSlice = Pick<WorkbenchState, (typeof WB_KEYS)[number]>;
 
 const pickWb = (state: WorkbenchState): WbSlice => ({
   view: state.view, poolId: state.poolId, needsOnly: state.needsOnly, workType: state.workType,
   priority: state.priority, boardLayout: state.boardLayout, boardFlatMode: state.boardFlatMode,
-  treeIncludeInbox: state.treeIncludeInbox, filterBarOpen: state.filterBarOpen,
-  search: state.search, includeTrash: state.includeTrash, kind: state.kind,
+  treeIncludeInbox: state.treeIncludeInbox, includeTrash: state.includeTrash, kind: state.kind,
 });
 const eqWb = (a: WbSlice, b: WbSlice) => WB_KEYS.every(k => a[k] === b[k]);
+const pickSearch = (state: WorkbenchState) => state.search;
+const pickFilterBarOpen = (state: WorkbenchState) => state.filterBarOpen;
+
+/** Stabilizes TanStack Query v5 tracked result wrappers across unrelated parent re-renders (e.g. search typing). */
+function useStableQueryResult<TData, TError>(
+  query: UseQueryResult<TData, TError>,
+): UseQueryResult<TData, TError> {
+  return useMemo(
+    () => query,
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- only re-emit when observable query state changes
+    [
+      query.data,
+      query.dataUpdatedAt,
+      query.error,
+      query.errorUpdatedAt,
+      query.status,
+      query.fetchStatus,
+      query.isPending,
+      query.isError,
+      query.isRefetching,
+    ],
+  );
+}
 
 // Module-level capability check so React hooks are NEVER called conditionally or inside try/catch.
 function safeClientExport<K extends keyof typeof paseoClient>(name: K): (typeof paseoClient)[K] | null {
@@ -135,6 +166,8 @@ export function useBoardController({
   compact, width, visible, dashboard: board, onIncludeTrashChange,
 }: BoardControllerInput): {
   data: BoardDataContextValue;
+  ui: BoardUiStateContextValue;
+  overlayStatus: BoardOverlayStatusContextValue;
   actions: BoardActionsContextValue;
   overlay: BoardOverlayContextValue;
 } {
@@ -150,6 +183,7 @@ export function useBoardController({
   const exportReport = useRpc(reportExportRpc);
   const listReports = useRpc(reportListRpc);
   const loadLibrary = useRpc(designLibraryListRpc);
+  const updateDesignMeta = useRpc(designLibraryUpdateMetaRpc);
   const loadTaxonomy = useRpc(readTaxonomyRpc);
   const saveTaxonomy = useRpc(writeTaxonomyRpc);
 
@@ -178,6 +212,8 @@ export function useBoardController({
 
   const { patch: wbPatch, resetFilters: wbResetFilters, switchView: wbSwitchView, setSearch: wbSetSearch, store: wbStore } = useWorkbenchActions(hostId);
   const wb = useWorkbenchSelector(hostId, pickWb, eqWb);
+  const search = useWorkbenchSelector(hostId, pickSearch);
+  const wbFilterBarOpen = useWorkbenchSelector(hostId, pickFilterBarOpen);
   const filters: NotesFilters = wb;
 
   const [overlayState, dispatchOverlay] = useReducer(
@@ -202,6 +238,38 @@ export function useBoardController({
   const [refreshing, setRefreshing] = useState(false);
   const [sharingDesignKey, setSharingDesignKey] = useState<string | null>(null);
   const [fallbackDetailItem, setFallbackDetailItem] = useState<BoardItem | null>(null);
+  const [undoToast, setUndoToast] = useState<BoardUndoToastState | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const undoSeqRef = useRef(0);
+  const undoActionRef = useRef<{ id: number; run: () => Promise<void> } | null>(null);
+
+  const showUndoToast = useCallback((message: string, onUndo: () => Promise<void>) => {
+    const id = ++undoSeqRef.current;
+    undoActionRef.current = { id, run: onUndo };
+    setUndoToast({ id, message, undoLabel: t("board.undoAction") });
+  }, []);
+
+  const dismissUndoToast = useCallback(() => {
+    undoActionRef.current = null;
+    setUndoToast(null);
+  }, []);
+
+  const executeUndoToast = useCallback(async () => {
+    const pending = undoActionRef.current;
+    if (!pending || undoBusy) return;
+    setUndoBusy(true);
+    try {
+      await pending.run();
+    } finally {
+      if (mounted.current) {
+        setUndoBusy(false);
+        if (undoActionRef.current?.id === pending.id) {
+          undoActionRef.current = null;
+          setUndoToast(null);
+        }
+      }
+    }
+  }, [undoBusy]);
 
   const archiveOpen = overlayState.primary?.kind === "archive";
   useEffect(() => { onIncludeTrashChange?.(archiveOpen || wb.includeTrash); }, [archiveOpen, wb.includeTrash, onIncludeTrashChange]);
@@ -211,7 +279,7 @@ export function useBoardController({
   const boardFlatMode = wb.boardFlatMode;
   const treeIncludeInbox = wb.treeIncludeInbox;
   const needsOnly = wb.needsOnly;
-  const filterBarOpen = wb.filterBarOpen ?? !compact;
+  const filterBarOpen = wbFilterBarOpen ?? !compact;
 
   const wbOps = useMemo(() => {
     const clearFilters = () => { setActiveSavedFilterId(null); wbResetFilters(); wbPatch({ boardFlatMode: false }); wbSetSearch(""); };
@@ -344,6 +412,22 @@ export function useBoardController({
     services, boards, prompts: allPrompts, params, hasData: Boolean(board.data), mounted,
     quickOpen, onQuickOpenChange: setQuickOpen, setFilters: wbOps.setFilters, setOperationError, t, toast,
   });
+  const prevQuickListRef = useRef<readonly QuickEntry[]>(NO_QUICK);
+  const stableQuickList = useMemo(() => {
+    if (quickList.length === 0) {
+      prevQuickListRef.current = NO_QUICK;
+      return NO_QUICK;
+    }
+    const prev = prevQuickListRef.current;
+    if (prev.length === quickList.length && prev.every((entry, idx) => entry === quickList[idx])) {
+      return prev;
+    }
+    prevQuickListRef.current = quickList;
+    return quickList;
+  }, [quickList]);
+  const quickForRef = useRef(quickFor);
+  quickForRef.current = quickFor;
+  const stableQuickFor = useCallback((item: BoardItem) => quickForRef.current(item), []);
 
   const unavailable = board.data?.unavailable ?? NO_UNAVAILABLE;
   const projectOf = useMemo(() => createProjectLookup(projects, { inbox: t("board.inbox"), unnamed: t("board.unnamedProject") }), [projects]);
@@ -425,7 +509,6 @@ export function useBoardController({
   }, [activeItems, launches, launchPhaseOf, needsTick]);
   const effectiveNeedsIds = needsOnly ? needsIds : EMPTY_NEEDS_IDS;
 
-  const search = wb.search;
   const settledSearch = search;
   const needle = settledSearch.trim().toLowerCase();
   const workViewKind: "tree" | "board" | "inbox" = view === "tree" ? "tree" : view === "inbox" ? "inbox" : "board";
@@ -740,7 +823,7 @@ export function useBoardController({
     },
     ui: {
       switchView: wbOps.switchView, openAgent, openWorkspace, setSelectedIds, bulkBusy, setBulkBusy, purging, setPurging,
-      startingSpace, setStartingSpace, capturingInbox, setCapturingInbox, setOperationError, setPendingKey,
+      startingSpace, setStartingSpace, capturingInbox, setCapturingInbox, setOperationError, setPendingKey, showUndoToast,
     },
   });
 
@@ -822,6 +905,18 @@ export function useBoardController({
     } finally { if (mounted.current) setSharingDesignKey(null); }
   }, [sharingDesignKey, queryClient, hostId, listReports, exportReport, toast, overlayOps]);
 
+  const notifyDesignArchived = useCallback((design: DesignLibraryEntryView) => {
+    showUndoToast(t("board.designArchivedToast"), async () => {
+      try {
+        await updateDesignMeta({ key: design.key, slug: design.slug, archived: false });
+        await invalidateProjectNotesQueries(queryClient, hostId, { includeDesigns: true });
+        if (mounted.current) toast.show(t("board.designUnarchivedToast"), { variant: "success" });
+      } catch (error) {
+        if (mounted.current) setOperationError(errorText(error));
+      }
+    });
+  }, [showUndoToast, updateDesignMeta, queryClient, hostId, toast]);
+
   const detailSpace = useMemo(() => {
     if (!sheetItem) return null;
     const target = activeSpacesByItemId.get(sheetItem.id)?.[0] ?? inboxSpaces.find(e => e.linkedTasks.some(tk => tk.itemId === sheetItem.id));
@@ -847,45 +942,71 @@ export function useBoardController({
   const designView = view === "designs";
 
   const { filing, ...actionHandlers } = controllerActions;
+  const hasSelection = selectedIds !== null;
+  const stableBoard = useStableQueryResult(board);
+  const stableDesignLibrary = useStableQueryResult(designLibrary);
+  const stableSpaceInboxQuery = useStableQueryResult(spaceInboxQuery);
+  const stablePromptsQuery = useStableQueryResult(promptsQuery);
 
   const data = useMemo<BoardDataContextValue>(() => ({
-    hostId, host, layout, navigation, hasServices, compact, width, visible, board, taxonomyData: taxonomy.data,
-    syncState, refreshing, savingEditor, unavailable, unavailableText, errorText, pools, repos, projects, poolById,
-    filters$, activeFilter, selectionPool, activePoolId, wb, filters, view, designView, boardView, mobileBoard,
-    showPool, isSpacesView, boardLayout, boardFlatMode, treeIncludeInbox, needsOnly, needsCount, filterBarOpen,
-    search, needle, settledSearch, stats, counts, workCounts, allItems, activeItems, activeWorkItems, activeTasks,
-    trashedItems, trashCount, visibleItems, boardVisibleItems, scoped, byStatus, workRollups, parentTitles, knownTags,
-    designs, designLibrary, rawDesigns, activeGalleryDesigns, attachedReports, designCountForFilter,
-    activeDesignCountsByPool, designPoolName, sharingDesignKey, spaceInbox, spaceInboxQuery, activeSpacesCount,
-    promptsQuery, allPrompts, activePrompts, promptCount, launches, quickList, quickBusy, quickError, operationError,
-    pendingKey, busyKeys, bulkBusy, purging, startingSpace, capturingInbox, selectedIds, selectedItems, closedSections,
-    createHere, focusInboxCaptureRef, projectOf, projectName, poolOf, poolLabel, asProject, repoIdsFor, reposFor,
-    defaultRepoFor, quickNote, quickFor, filing,
-  }), [
-    hostId, host, layout, navigation, hasServices, compact, width, visible, board, taxonomy.data,
-    syncState, refreshing, savingEditor, unavailable, pools, repos, projects, poolById, filters$,
-    activeFilter, selectionPool, activePoolId, wb, filters, view, designView, boardView, mobileBoard,
+    hostId, host, layout, navigation, hasServices, visible, board: stableBoard, taxonomyData: taxonomy.data,
+    unavailable, unavailableText, errorText, pools, repos, projects, poolById,
+    filters$, activeFilter, selectionPool, activePoolId, wb, filters, view, designView,
     showPool, isSpacesView, boardLayout, boardFlatMode, treeIncludeInbox, needsOnly, needsCount,
-    filterBarOpen, search, needle, settledSearch, stats, counts, workCounts, allItems, activeItems,
-    activeWorkItems, activeTasks, trashedItems, trashCount, visibleItems, boardVisibleItems, scoped,
-    byStatus, workRollups, parentTitles, knownTags, designs, designLibrary, rawDesigns,
+    stats, counts, workCounts, allItems, activeItems, activeWorkItems, activeTasks,
+    trashedItems, trashCount, workRollups, parentTitles, knownTags,
+    designs, designLibrary: stableDesignLibrary, rawDesigns, activeGalleryDesigns, attachedReports, designCountForFilter,
+    activeDesignCountsByPool, designPoolName, spaceInbox, spaceInboxQuery: stableSpaceInboxQuery, activeSpacesCount,
+    promptsQuery: stablePromptsQuery, allPrompts, activePrompts, promptCount, launches, quickList: stableQuickList,
+    createHere, focusInboxCaptureRef, projectOf, projectName, poolOf, poolLabel, asProject, repoIdsFor, reposFor,
+    defaultRepoFor, quickNote, quickFor: stableQuickFor, filing,
+  }), [
+    hostId, host, layout, navigation, hasServices, visible, stableBoard, taxonomy.data,
+    unavailable, pools, repos, projects, poolById, filters$,
+    activeFilter, selectionPool, activePoolId, wb, filters, view, designView,
+    showPool, isSpacesView, boardLayout, boardFlatMode, treeIncludeInbox, needsOnly, needsCount,
+    stats, counts, workCounts, allItems, activeItems,
+    activeWorkItems, activeTasks, trashedItems, trashCount,
+    workRollups, parentTitles, knownTags, designs, stableDesignLibrary, rawDesigns,
     activeGalleryDesigns, attachedReports, designCountForFilter, activeDesignCountsByPool,
-    designPoolName, sharingDesignKey, spaceInbox, spaceInboxQuery, activeSpacesCount, promptsQuery,
-    allPrompts, activePrompts, promptCount, launches, quickList, quickBusy, quickError,
-    operationError, pendingKey, busyKeys, bulkBusy, purging, startingSpace, capturingInbox,
-    selectedIds, selectedItems, closedSections, createHere, projectOf, projectName, poolOf,
-    poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, quickNote, quickFor, filing,
+    designPoolName, spaceInbox, stableSpaceInboxQuery, activeSpacesCount, stablePromptsQuery,
+    allPrompts, activePrompts, promptCount, launches, stableQuickList,
+    createHere, projectOf, projectName, poolOf,
+    poolLabel, asProject, repoIdsFor, reposFor, defaultRepoFor, quickNote, stableQuickFor, filing,
   ]);
+
+  const ui = useMemo<BoardUiStateContextValue>(() => ({
+    search, needle, settledSearch, width, compact, boardView, mobileBoard,
+    filterBarOpen, closedSections, selectedIds, selectedItems, hasSelection,
+    syncState, refreshing, savingEditor, quickBusy, quickError, operationError,
+    pendingKey, busyKeys, bulkBusy, purging, startingSpace, capturingInbox,
+    sharingDesignKey, visibleItems, boardVisibleItems, scoped, byStatus,
+    undoToast, undoBusy,
+  }), [
+    search, needle, settledSearch, width, compact, boardView, mobileBoard,
+    filterBarOpen, closedSections, selectedIds, selectedItems, hasSelection,
+    syncState, refreshing, savingEditor, quickBusy, quickError, operationError,
+    pendingKey, busyKeys, bulkBusy, purging, startingSpace, capturingInbox,
+    sharingDesignKey, visibleItems, boardVisibleItems, scoped, byStatus,
+    undoToast, undoBusy,
+  ]);
+
+  const overlayStatus = useMemo<BoardOverlayStatusContextValue>(() => ({
+    compact, savingEditor, operationError, pendingKey, busyKeys, purging,
+    quickBusy, quickError, hasSelection,
+  }), [compact, savingEditor, operationError, pendingKey, busyKeys, purging, quickBusy, quickError, hasSelection]);
 
   const actions = useMemo<BoardActionsContextValue>(() => ({
     ...wbOps, ...actionHandlers, refresh, copy, applyTaxonomy, save, commitEdit,
     openAgent, openWorkspace, openPromptsScreen, openSpaceCockpitEntry, openDesign,
     openDesignArtboard, openDesignReport, openDesignEntry, openAuthorityDesign,
-    promoteToDesign, shareDesignQuick, changeQuick, setQuickError,
+    promoteToDesign, shareDesignQuick, notifyDesignArchived, executeUndoToast, dismissUndoToast,
+    changeQuick, setQuickError,
   }), [
     wbOps, actionHandlers, refresh, copy, applyTaxonomy, save, commitEdit, openAgent, openWorkspace,
     openPromptsScreen, openSpaceCockpitEntry, openDesign, openDesignArtboard, openDesignReport,
-    openDesignEntry, openAuthorityDesign, promoteToDesign, shareDesignQuick, changeQuick, setQuickError,
+    openDesignEntry, openAuthorityDesign, promoteToDesign, shareDesignQuick, notifyDesignArchived,
+    executeUndoToast, dismissUndoToast, changeQuick, setQuickError,
   ]);
 
   const overlay = useMemo<BoardOverlayContextValue>(() => ({
@@ -899,7 +1020,7 @@ export function useBoardController({
     detailSpace, detailOnOpenSpace, openCreate, createSubtask,
   ]);
 
-  return { data, actions, overlay };
+  return { data, ui, overlayStatus, actions, overlay };
 }
 
 export type BoardController = ReturnType<typeof useBoardController>;

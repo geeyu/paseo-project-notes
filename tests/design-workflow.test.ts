@@ -264,8 +264,8 @@ describe("workflow store state machine", () => {
     await store.submitReview(root, "checkout", "2026-12-19T00:00:00.000Z");
     await store.approveDesign(root, "checkout", { requestId: "r-a1" }, "2026-12-19T01:00:00.000Z", async () => ({ commit: "1111111aaaa" }));
     const revising = await store.startRevision(root, "checkout", "调整流程", "2026-12-19T02:00:00.000Z");
-    expect(revising).toMatchObject({ state: "revising", activeBaseline: "v1.0", workingVersion: "v1.1" });
-    expect((await store.startRevision(root, "checkout", undefined, "2026-12-19T03:00:00.000Z")).state).toBe("revising");
+    expect(revising).toMatchObject({ state: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" });
+    expect((await store.startRevision(root, "checkout", undefined, "2026-12-19T03:00:00.000Z")).state).toBe("drafting");
 
     await store.recordRevisionChange(root, "checkout", { artboardId: "flow", kind: "modified", summary: "补充异常分支" }, "2026-12-19T03:00:00.000Z");
     await store.recordRevisionChange(root, "checkout", { artboardId: "flow", kind: "modified", summary: "补充异常分支与失败重试" }, "2026-12-19T03:01:00.000Z");
@@ -295,7 +295,7 @@ describe("workflow store state machine", () => {
     await expect(store.discardRevision(root, "checkout", {}, "2026-12-19T04:00:00.000Z", async () => {
       throw new Error("restore failed");
     })).rejects.toThrow("restore failed");
-    expect((await store.readWorkflow(root, "checkout")).state).toBe("revising");
+    expect((await store.readWorkflow(root, "checkout")).state).toBe("drafting");
 
     const versions: string[] = [];
     const restored = await store.discardRevision(root, "checkout", { requestId: "r-discard" }, "2026-12-19T04:00:00.000Z", async (version) => {
@@ -341,13 +341,13 @@ describe("workflow store state machine", () => {
     await store.approveDesign(root, "checkout", { requestId: "r-a1" }, "2026-12-19T02:00:00.000Z", async () => ({ commit: "1111111aaaa" }));
 
     await store.moveElement(root, "checkout", "home", "title", { left: "10px" }, expected);
-    expect((await store.readWorkflow(root, "checkout")).state).toBe("revising");
+    expect((await store.readWorkflow(root, "checkout")).state).toBe("drafting");
     expect((await store.readWorkflow(root, "checkout")).workingVersion).toBe("v1.1");
 
-    // Reset to approved through discard, then verify tweaks and addArtboard also enter revising.
+    // Reset to approved through discard, then verify tweaks and addArtboard also enter drafting revision.
     await store.discardRevision(root, "checkout", {}, "2026-12-19T03:00:00.000Z", async () => undefined);
     await store.addArtboard(root, "checkout", { id: "extra", title: "补充", file: "extra.html", width: 1440 });
-    expect((await store.readWorkflow(root, "checkout")).state).toBe("revising");
+    expect((await store.readWorkflow(root, "checkout")).state).toBe("drafting");
   });
 
   it("rejects unknown report paths and serves attached report content by format", async () => {
@@ -487,7 +487,7 @@ describe("agent narrow tools", () => {
       await store.approveDesign(root, "checkout", { requestId: "r-tool" }, "2026-12-19T01:00:00.000Z", async () => ({ commit: "1111111aaaa" }), designKey);
       const change = await tool("design_mutate").execute({ op: "record_change", designId, artboardId: "home", kind: "modified", summary: "调整间距" }, context);
       expect(change.isError).toBeFalsy();
-      expect((await store.readWorkflow(root, "checkout", designKey))).toMatchObject({ state: "revising", workingVersion: "v1.1" });
+      expect((await store.readWorkflow(root, "checkout", designKey))).toMatchObject({ state: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" });
 
       const report = await tool("design_mutate").execute({
         op: "add_report",
@@ -633,7 +633,7 @@ describe("server RPC handlers and library integration", () => {
     expect(historical.workflow.baselines.map((baseline) => baseline.version)).toEqual(["v1.0"]);
 
     const revision = await call<{ workflow: { state: string; workingVersion: string } }>(startRevisionRpc, { workspaceId, slug, reason: "开发中发现遗漏" });
-    expect(revision.workflow).toMatchObject({ state: "revising", workingVersion: "v1.1" });
+    expect(revision.workflow).toMatchObject({ state: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" });
     await writeFile(path.join(dir, "flow.html"), `${PAGE2}<!-- v1.1 -->`);
     await store.recordRevisionChange(repo, slug, { artboardId: "flow", kind: "modified", summary: "补充异常分支" }, "2026-12-19T01:00:00.000Z", key);
 

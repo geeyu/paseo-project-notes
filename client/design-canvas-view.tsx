@@ -5,6 +5,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { useRpc } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest } from "../shared/client-chunk";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
+import { CANVAS_SHARED_CHUNK } from "../shared/generated/canvas-shared-chunk-manifest";
 import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { getClientChunk } from "../shared/ui-chunk";
@@ -90,10 +91,16 @@ interface DesignChunkSlot {
   textHash: string | null;
 }
 
+interface CanvasSharedSlot {
+  loadedHash: string | null;
+  pending: Promise<void> | null;
+}
+
 interface DesignCanvasSlotsRegistry {
   version: number;
   generation: number;
   slots: Record<DesignChunkVariant, DesignChunkSlot>;
+  canvasShared?: CanvasSharedSlot;
   prefetch?: ((compact: boolean | undefined, callRpc: CallRpc) => void) | null;
   cleanupRegisteredFor?: object | null;
   unregisterCleanup?: (() => void) | null;
@@ -117,6 +124,11 @@ function peekSlotsRegistry(): DesignCanvasSlotsRegistry | null {
 function clearDesignCanvasViewSlots(registry: DesignCanvasSlotsRegistry): void {
   registry.generation += 1;
   registry.prefetch = null;
+  if (registry.canvasShared) {
+    if (registry.canvasShared.loadedHash) deleteCachedChunkText(registry.canvasShared.loadedHash);
+    registry.canvasShared.loadedHash = null;
+    registry.canvasShared.pending = null;
+  }
   for (const variant of ["desktop", "mobile"] as const) {
     const slot = registry.slots[variant];
     if (slot.textHash) deleteCachedChunkText(slot.textHash);
@@ -158,9 +170,14 @@ function getSlotsRegistry(): DesignCanvasSlotsRegistry {
 }
 
 function getLoadedView(variant: DesignChunkVariant): DesignViewComponent | null {
-  const slot = getSlotsRegistry().slots[variant];
+  const registry = getSlotsRegistry();
+  const slot = registry.slots[variant];
   const manifest = manifestFor(variant);
-  return slot.loaded && slot.textHash === manifest.hash ? slot.loaded : null;
+  return slot.loaded
+    && slot.textHash === manifest.hash
+    && registry.canvasShared?.loadedHash === CANVAS_SHARED_CHUNK.hash
+    ? slot.loaded
+    : null;
 }
 
 /** Clears cached desktop/mobile design-view chunk components and pending promises (called on plugin unload). */
@@ -178,25 +195,81 @@ function mismatch(manifest: ClientChunkManifest): Error {
   return new Error(t("kitLazy.mismatch", { label: manifest.name }));
 }
 
+function ensureCanvasSharedLoaded(registry: DesignCanvasSlotsRegistry, callRpc: CallRpc): Promise<void> {
+  const sharedSlot = registry.canvasShared ?? (registry.canvasShared = { loadedHash: null, pending: null });
+  if (sharedSlot.loadedHash === CANVAS_SHARED_CHUNK.hash) {
+    return Promise.resolve();
+  }
+  if (sharedSlot.pending) return sharedSlot.pending;
+  const fail = () => mismatch(CANVAS_SHARED_CHUNK);
+  const generation = registry.generation;
+  let fetchedHash: string | null = null;
+  sharedSlot.pending = fetchChunkText(callRpc, getClientChunk, CANVAS_SHARED_CHUNK, fail)
+    .then((fetched) => {
+      fetchedHash = fetched.hash;
+      if (generation !== registry.generation) {
+        deleteCachedChunkText(fetched.hash);
+        throw fail();
+      }
+      const chunk = evalChunkFactory(fetched.code, CANVAS_SHARED_CHUNK, fail, (name) => `Canvas shared chunk dependency unavailable: ${name}`);
+      chunk.createSurfaces(undefined, { text: currentTextSource() });
+      if (generation === registry.generation) {
+        sharedSlot.loadedHash = fetched.hash;
+        sharedSlot.pending = null;
+      }
+    })
+    .catch((error) => {
+      if (fetchedHash) deleteCachedChunkText(fetchedHash);
+      deleteCachedChunkText(CANVAS_SHARED_CHUNK.name);
+      if (generation === registry.generation) {
+        if (sharedSlot.loadedHash) deleteCachedChunkText(sharedSlot.loadedHash);
+        sharedSlot.loadedHash = null;
+        sharedSlot.pending = null;
+      }
+      throw error;
+    });
+  return sharedSlot.pending;
+}
+
 function loadDesignView(variant: DesignChunkVariant, callRpc: CallRpc): Promise<DesignViewComponent> {
   const registry = getSlotsRegistry();
   const slot = registry.slots[variant];
   const manifest = manifestFor(variant);
-  if (slot.loaded && slot.textHash === manifest.hash) return Promise.resolve(slot.loaded);
+  if (
+    slot.loaded
+    && slot.textHash === manifest.hash
+    && registry.canvasShared?.loadedHash === CANVAS_SHARED_CHUNK.hash
+  ) {
+    return Promise.resolve(slot.loaded);
+  }
   if (slot.pending) return slot.pending;
   const fail = () => mismatch(manifest);
   const generation = registry.generation;
-  slot.pending = fetchChunkText(callRpc, getClientChunk, manifest, fail)
-    .then((fetched) => {
-      if (generation === registry.generation) slot.textHash = fetched.hash;
+  let fetchedHash: string | null = null;
+  slot.pending = Promise.all([
+    ensureCanvasSharedLoaded(registry, callRpc),
+    fetchChunkText(callRpc, getClientChunk, manifest, fail),
+  ])
+    .then(([, fetched]) => {
+      fetchedHash = fetched.hash;
+      if (generation !== registry.generation) {
+        deleteCachedChunkText(fetched.hash);
+        throw fail();
+      }
+      slot.textHash = fetched.hash;
       const chunk = evalChunkFactory(fetched.code, manifest, fail, (name) => `Design chunk dependency unavailable: ${name}`);
       const surfaces = chunk.createSurfaces(undefined, { text: currentTextSource() }) as { DesignCanvasView?: unknown } | null | undefined;
       if (!surfaces || typeof surfaces.DesignCanvasView !== "function") throw fail();
       const loadedView = surfaces.DesignCanvasView as DesignViewComponent;
-      if (generation === registry.generation) slot.loaded = loadedView;
+      if (generation === registry.generation) {
+        slot.loaded = loadedView;
+        slot.pending = null;
+      }
       return loadedView;
     })
     .catch((error) => {
+      if (fetchedHash) deleteCachedChunkText(fetchedHash);
+      deleteCachedChunkText(manifest.name);
       if (generation === registry.generation) {
         if (slot.textHash) deleteCachedChunkText(slot.textHash);
         slot.textHash = null;
@@ -213,7 +286,12 @@ export function prefetchDesignCanvasView(compact: boolean | undefined, callRpc: 
   const registry = getSlotsRegistry();
   const slot = registry.slots[variant];
   const manifest = manifestFor(variant);
-  if ((slot.loaded && slot.textHash === manifest.hash) || slot.pending) return;
+  if (
+    (slot.loaded && slot.textHash === manifest.hash && registry.canvasShared?.loadedHash === CANVAS_SHARED_CHUNK.hash)
+    || slot.pending
+  ) {
+    return;
+  }
   void loadDesignView(variant, callRpc).catch(() => undefined);
 }
 

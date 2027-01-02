@@ -2,6 +2,7 @@ import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ClientChunkManifest, createClientChunkRpc } from "../shared/client-chunk";
 import { addDefaults, t } from "../shared/i18n";
 import { kitLazy } from "../shared/locales/kit/zh-CN.json";
+import { peekRuntimeSlots } from "./runtime-slots";
 
 addDefaults({ kitLazy });
 
@@ -181,6 +182,8 @@ export function evalChunkFactory<TSurfaces = Record<string, unknown>>(
   let lastRequired: string | undefined;
   const resolve = (name: string) => {
     lastRequired = name;
+    const shared = peekRuntimeSlots()?.sharedModules.get(name);
+    if (shared !== undefined) return shared;
     return baseRequire(name);
   };
   let exported: { default?: () => EvaluatedChunk<TSurfaces> };

@@ -23,30 +23,10 @@ import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
 import { FieldLabel, FormField, MARK_HUES, WORK_TYPES, WORK_TYPE_LABELS, WORK_TYPE_TONES } from "./primitives/form-fields";
 import { agentDisplayName, agentMetaLine } from "./agent-picker";
+import { editorFor, type Editor } from "./editor-draft";
 import { queryKeys } from "./queries/keys";
 
-export type Editor = { original: BoardItem | null; projectId: string; fields: NoteFields };
-export function editorFor(item: BoardItem): Editor {
-  return {
-    original: item,
-    projectId: item.projectId,
-    fields: {
-      kind: item.kind,
-      title: item.title,
-      body: item.body,
-      status: item.status,
-      priority: item.priority,
-      pinned: item.pinned,
-      parentId: item.parentId ?? null,
-      ...(item.due !== undefined ? { due: item.due } : {}),
-      ...(item.tags !== undefined ? { tags: item.tags } : {}),
-      ...(item.source !== undefined ? { source: item.source } : {}),
-      poolId: effectiveItemPoolId(item),
-      ...(item.repoId !== undefined ? { repoId: item.repoId } : {}),
-      ...(item.workType ? { workType: item.workType } : {}),
-    },
-  };
-}
+export { editorFor, type Editor };
 
 const AvoidView = (KeyboardAvoidingView ?? View) as typeof KeyboardAvoidingView;
 const TITLE_HINTS: Record<NoteKind, string> = { get task() { return t("editor.taskTitleHint"); }, get prompt() { return t("editor.promptTitleHint"); }, get idea() { return t("editor.ideaTitleHint"); } };

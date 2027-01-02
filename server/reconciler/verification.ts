@@ -208,9 +208,7 @@ export async function hasPassedVerifyEvidence(
 }
 
 export interface ValidatedDesignUpdate {
-  targetState: "implementing" | undefined;
   decisionUpdates: Array<z.infer<typeof llmDecisionUpdateSchema>>;
-  stateWillChange: boolean;
   shouldApply: boolean;
 }
 
@@ -235,14 +233,11 @@ export class VerificationGuard {
   }
 
   validateDesignUpdate(design: LinkedDesignProbe, upd: z.infer<typeof llmDesignUpdateSchema>): ValidatedDesignUpdate {
-    if (design.workflow.userLockedState) return { targetState: undefined, decisionUpdates: [], stateWillChange: false, shouldApply: false };
-    const raw: string | null | undefined = upd.targetState;
-    const targetState: "implementing" | undefined = raw === "implementing" ? "implementing" : undefined;
+    if (design.workflow.userLockedState) return { decisionUpdates: [], shouldApply: false };
     const decisionUpdates = (upd.decisionUpdates ?? []).filter(du => {
       const cur = design.workflow.decisions.find(d => d.id === du.decisionId);
       return Boolean(cur && !isUserResolvedDecision(cur));
     });
-    const stateWillChange = Boolean(targetState && targetState !== design.workflow.state);
-    return { targetState, decisionUpdates, stateWillChange, shouldApply: stateWillChange || decisionUpdates.length > 0 };
+    return { decisionUpdates, shouldApply: decisionUpdates.length > 0 };
   }
 }

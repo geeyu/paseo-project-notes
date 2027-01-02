@@ -72,3 +72,16 @@ export const spaceDismissNeedsYouRpc = /* @__PURE__ */ (() => /* @__PURE__ */ de
     dismissedCount: z.number().int().nonnegative(),
   }),
 }))();
+
+export const spaceUnbindTaskRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
+  name: "project-notes.space.unbind-task",
+  input: z.object({
+    workspaceId: z.string().min(1).max(512),
+    itemId: z.string().min(1).max(160),
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    unlinkedEdges: z.number().int().nonnegative(),
+    unboundLaunches: z.number().int().nonnegative(),
+  }),
+}))();

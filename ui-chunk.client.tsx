@@ -1,7 +1,7 @@
 import type { PluginClientContext } from "@getpaseo/plugin/client";
 import type { ChunkExtras } from "./client/lazy-chunk";
 import { followFullText } from "./client/full-translations";
-import { NotesSurface } from "./client/board";
+import { NotesSurfaceBase } from "./client/board-base";
 
 // Paseo freezes exports before running the module body; keep the default hoisted.
 export default function chunk() { return { api: 1, createSurfaces }; }
@@ -9,6 +9,6 @@ export default function chunk() { return { api: 1, createSurfaces }; }
 function createSurfaces(client: PluginClientContext, extras?: ChunkExtras) {
   followFullText(client.i18n, extras?.text);
   return {
-    notes: NotesSurface,
+    notes: NotesSurfaceBase,
   };
 }

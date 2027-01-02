@@ -34,7 +34,7 @@ import { deleteDesignMeta, deleteDesignMetaInTx, readDesignMeta } from "../desig
 import { assertSafeSegment } from "../design-library/paths";
 import type { LinkStore } from "../links";
 import type { TransactionalOutbox } from "../outbox";
-import { reportRoot } from "../report";
+import { reportRoot } from "../report/types";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot } from "../store";
 import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
@@ -545,38 +545,21 @@ export class DesignWorkflowService {
       return { designId: resolved.designId, state: workflow.state, workflow };
     }
     if (input.action === "start_implementing") {
-      const res = await canvasStore.reconcileDesignWorkflow(
-        resolved.dir,
-        resolved.slug,
-        {
-          targetState: "implementing",
-          actor: "agent",
-          reason: input.reason || input.summary || "Started implementation",
-          evidence: {
-            ...(input.commit ? { commit: input.commit } : {}),
-            ...(resolvedTaskId ? { taskId: resolvedTaskId } : {}),
-          },
-          ...(input.force ? { force: true } : {}),
-        },
-        nowIso,
-        resolved.key,
-        runtime.env,
-      );
-      if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "implementing") {
+      const current = await canvasStore.readWorkflow(resolved.dir, resolved.slug, resolved.key, runtime.env);
+      if (current.userLockedState && !input.force) {
         throw new AdminError(
           "FORBIDDEN_AGENT_ACTION",
           `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`,
         );
       }
       await notify();
-      return { designId: resolved.designId, state: res.workflow.state, workflow: res.workflow };
+      return { designId: resolved.designId, state: current.state, workflow: current };
     }
     if (input.action === "mark_delivered") {
       const res = await canvasStore.reconcileDesignWorkflow(
         resolved.dir,
         resolved.slug,
         {
-          targetState: "delivered",
           actor: "agent",
           reason: input.summary || input.reason || "Design implemented and verified",
           evidence: {
@@ -596,7 +579,7 @@ export class DesignWorkflowService {
         resolved.key,
         runtime.env,
       );
-      if (!res.changed && res.workflow.userLockedState && !input.force && res.workflow.state !== "delivered") {
+      if (!res.changed && res.workflow.userLockedState && !input.force) {
         throw new AdminError(
           "FORBIDDEN_AGENT_ACTION",
           `Design ${resolved.designId} state was locked by the user; pass force=true only on explicit user instruction`,

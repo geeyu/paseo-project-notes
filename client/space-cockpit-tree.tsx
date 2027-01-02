@@ -96,6 +96,8 @@ export interface SpaceDetailViewProps {
   onCycleTaskStatus: (task: SpaceInboxTask) => void;
   onReparentTask: (task: SpaceInboxTask, nextParentId: string | null) => void | Promise<void>;
   onUndoTask: (task: SpaceInboxTask) => void;
+  onUnbindTask?: (task: SpaceInboxTask) => void;
+  onDeleteTask?: (task: SpaceInboxTask) => void;
   onOpenTaskDetail: (task: SpaceInboxTask) => void;
   onEditTask?: (task: SpaceInboxTask) => void;
   onOpenDesign: (design: { key?: string | null; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => void;
@@ -408,7 +410,7 @@ const CockpitTaskRow = memo(function CockpitTaskRow({
 export function SpaceDetailView({
   theme, compact, hostId: _hostId, workspaceId, entry, pools, poolIdOverride, metaPoolId, extraDesigns, loading, organizing,
   busyIds, poolBusy, undoneTasks, wsLayout: _wsLayout, onSelectPool, onOrganize, onCreateTask, onAddSubtask, onSpinoffTask,
-  onCycleTaskStatus, onReparentTask, onUndoTask, onOpenTaskDetail, onEditTask, onOpenDesign, onCreateDesign, onLinkDesign,
+  onCycleTaskStatus, onReparentTask, onUndoTask, onUnbindTask, onDeleteTask, onOpenTaskDetail, onEditTask, onOpenDesign, onCreateDesign, onLinkDesign,
   onRequestReparent,
 }: SpaceDetailViewProps) {
   const { colors } = theme;
@@ -624,8 +626,10 @@ export function SpaceDetailView({
       ...(demoteTarget ? [{ key: "demote", label: t("cockpit.demoteLevel"), icon: "ArrowRightToLine", disabled: taskBusy, onPress: () => { void onReparentTask(task, demoteTarget); } }] : []),
       { key: "reparent", label: translateKey("reparent.action"), icon: "GitBranch", disabled: taskBusy, onPress: () => { if (onRequestReparent) onRequestReparent(task); else setReparentTask(task); } },
       ...(canUndo ? [{ key: "undo", label: t("cockpit.undoTransition"), icon: "RotateCcw", disabled: taskBusy, onPress: () => onUndoTask(task) }] : []),
+      ...(onUnbindTask ? [{ key: "unbind", label: t("cockpit.unbindFromSpace"), icon: "Unlink", divider: true, disabled: taskBusy, onPress: () => onUnbindTask(task) }] : []),
+      ...(onDeleteTask ? [{ key: "delete", label: t("detail.moveToTrash"), icon: "Trash2", tone: "danger" as const, ...(onUnbindTask ? {} : { divider: true }), disabled: taskBusy, onPress: () => onDeleteTask(task) }] : []),
     ];
-  }, [menuTask, busyIds, undoneTasks, promoteParentById, prevSiblingById, onOpenTaskDetail, onAddSubtask, workspaceId, effectivePoolId, onSpinoffTask, onEditTask, onReparentTask, onRequestReparent, onUndoTask]);
+  }, [menuTask, busyIds, undoneTasks, promoteParentById, prevSiblingById, onOpenTaskDetail, onAddSubtask, workspaceId, effectivePoolId, onSpinoffTask, onEditTask, onReparentTask, onRequestReparent, onUndoTask, onUnbindTask, onDeleteTask]);
 
   return (
     <View style={{ flex: 1, minHeight: 0, backgroundColor: colors.surface0 }}>

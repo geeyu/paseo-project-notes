@@ -10,7 +10,7 @@ import { NO_REPO_ID } from "../shared/launch";
 import { reconcileNowRpc, undoTaskTransitionRpc } from "../shared/reconcile";
 import { designLibraryCreateBlankRpc, designLibraryListRpc } from "../shared/report-rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
-import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, spaceTotalsRpc, type SpaceInboxTask } from "../shared/space-checklist";
+import { WORKSPACE_META_KEYS, spaceInboxRpc, spaceSetProjectRpc, spaceTotalsRpc, spaceUnbindTaskRpc, type SpaceInboxTask } from "../shared/space-checklist";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
 import type { NotesServices } from "./board-controller";
@@ -18,7 +18,7 @@ import { repoOptionsOf } from "./board-selectors";
 import type { CallRpc } from "./canvas/types";
 import type { DesignDialogProps, TaskDialogProps } from "./design-popover";
 import { useI18n } from "./i18n-client";
-import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
+import { Badge, Banner, Button, NO_WRAP_LABEL, Spacer, UndoToast, errorMessage, fontSize, hairline, iconSize, space } from "./kit";
 import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import type { DesignLinkPickerModalProps } from "./primitives/design-link-picker";
 import { createRpcDispatcher, openDesignCanvas, resolveHostId } from "./primitives/host-bridge";
@@ -132,6 +132,7 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
   const readInbox = paseoClient.useRpc(spaceInboxRpc);
   const readSpaceTotals = paseoClient.useRpc(spaceTotalsRpc);
   const setSpaceProject = paseoClient.useRpc(spaceSetProjectRpc);
+  const unbindSpaceTask = paseoClient.useRpc(spaceUnbindTaskRpc);
   const readTaxonomy = paseoClient.useRpc(readTaxonomyRpc);
   const readProjects = paseoClient.useRpc(projectsRpc);
   const readDashboard = paseoClient.useRpc(readDashboardRpc);
@@ -154,6 +155,10 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
   const [linkDesignTask, setLinkDesignTask] = useState<SpaceInboxTask | null>(null);
   const [newDesignTarget, setNewDesignTarget] = useState<{ task: SpaceInboxTask; poolId: string | null } | null>(null);
   const [sheet, setSheet] = useState<{ open: boolean; mode: "create" | "subtask" | "spinoff"; workspaceId: string | null; draft?: TaskCreateDraft }>({ open: false, mode: "create", workspaceId });
+  const [unbindingIds, setUnbindingIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [undoToast, setUndoToast] = useState<{ id: number; message: string; undoLabel: string; onUndo: () => Promise<void> } | null>(null);
+  const [undoBusy, setUndoBusy] = useState(false);
+  const undoSeqRef = useRef(0);
 
   const mountedRef = useRef(true);
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
@@ -164,6 +169,7 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
     setReparentTask(null);
     setLinkDesignTask(null);
     setNewDesignTarget(null);
+    setUndoToast(null);
   }, [workspaceId]);
 
   const projectsKey = useMemo(() => queryKeys.projects(hostId), [hostId]);
@@ -381,6 +387,91 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
     void handleUndoTask(task);
   }, [handleUndoTask]);
 
+  const effectiveBusyIds = useMemo(() => {
+    if (unbindingIds.size === 0) return mutations.busyIds;
+    const merged = new Set(mutations.busyIds);
+    for (const id of unbindingIds) merged.add(id);
+    return merged;
+  }, [mutations.busyIds, unbindingIds]);
+
+  const handleUnbindTask = useCallback(async (task: SpaceInboxTask) => {
+    if (unbindingIds.has(task.itemId)) return;
+    setError(null);
+    setUnbindingIds(prev => { const next = new Set(prev); next.add(task.itemId); return next; });
+    try {
+      await unbindSpaceTask({ workspaceId, itemId: task.itemId });
+      if (!mountedRef.current) return;
+      toast.show(t("cockpit.unboundTaskToast"), { variant: "success" });
+      await Promise.all([
+        queryClient.invalidateQueries({ queryKey: queryKeys.spaceInbox(hostId, workspaceId) }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "space-inbox", hostId] }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.spaceTotals(hostId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.dashboard(hostId) }),
+        queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, task.itemId) }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "launches", hostId] }),
+        queryClient.invalidateQueries({ queryKey: ["project-notes", "chat-footer", hostId] }),
+      ]);
+    } catch (err) {
+      if (mountedRef.current) setError(errorMessage(err, t("board.operationFailed")));
+    } finally {
+      if (mountedRef.current) {
+        setUnbindingIds(prev => {
+          if (!prev.has(task.itemId)) return prev;
+          const next = new Set(prev);
+          next.delete(task.itemId);
+          return next;
+        });
+      }
+    }
+  }, [unbindingIds, unbindSpaceTask, workspaceId, toast, queryClient, hostId]);
+
+  const handleDeleteTask = useCallback(async (task: SpaceInboxTask) => {
+    const res = await mutations.deleteTaskWithRevision({
+      id: task.itemId,
+      projectId: task.projectId,
+      revision: task.revision,
+      parentId: task.parentId ?? null,
+    });
+    if (!res.ok || !mountedRef.current) return;
+    const deletedRevision = res.revision;
+    const seq = ++undoSeqRef.current;
+    setUndoToast({
+      id: seq,
+      message: t("board.trashed"),
+      undoLabel: t("board.undoAction"),
+      onUndo: async () => {
+        const restored = await mutations.restoreTask(task.projectId, task.itemId, deletedRevision, {
+          parentId: task.parentId ?? null,
+        });
+        if (restored && mountedRef.current) {
+          toast.show(t("board.restoredKind", { kind: t("board.taskNoun") }), { variant: "success" });
+        }
+      },
+    });
+  }, [mutations, toast]);
+
+  const onUnbindTask = useCallback((task: SpaceInboxTask) => {
+    void handleUnbindTask(task);
+  }, [handleUnbindTask]);
+
+  const onDeleteTask = useCallback((task: SpaceInboxTask) => {
+    void handleDeleteTask(task);
+  }, [handleDeleteTask]);
+
+  const executeUndoToast = useCallback(async () => {
+    if (!undoToast || undoBusy) return;
+    const currentId = undoToast.id;
+    setUndoBusy(true);
+    try {
+      await undoToast.onUndo();
+    } finally {
+      if (mountedRef.current) {
+        setUndoBusy(false);
+        setUndoToast(prev => (prev?.id === currentId ? null : prev));
+      }
+    }
+  }, [undoToast, undoBusy]);
+
   const openDesignTarget = useCallback((design: { key?: string | null; slug: string; taskIds?: readonly string[]; workspaceId?: string | null; multipleInSpace?: boolean }) => {
     const taskId = design.taskIds?.[0] ?? null;
     const normalizedKey = design.key?.trim() || undefined;
@@ -526,7 +617,7 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
         extraDesigns={hostDesigns}
         loading={inboxQuery.isPending}
         organizing={organizing}
-        busyIds={mutations.busyIds}
+        busyIds={effectiveBusyIds}
         poolBusy={poolBusy}
         undoneTasks={undoneTasks}
         wsLayout={wsLayout}
@@ -538,6 +629,8 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
         onCycleTaskStatus={onCycleTaskStatus}
         onReparentTask={handleReparentTask}
         onUndoTask={onUndoTask}
+        onUnbindTask={onUnbindTask}
+        onDeleteTask={onDeleteTask}
         onOpenTaskDetail={openTaskDetail}
         onEditTask={openTaskEdit}
         onOpenDesign={openDesignTarget}
@@ -677,6 +770,18 @@ export function SpaceCockpitPanelBase({ theme, host, layout, workspaceId, naviga
           />
         ) : null}
       </EmbeddedNativeModalHost>
+
+      <UndoToast
+        theme={theme}
+        visible={undoToast !== null}
+        toastKey={undoToast?.id}
+        message={undoToast?.message ?? ""}
+        undoLabel={undoToast?.undoLabel ?? t("board.undoAction")}
+        busy={undoBusy}
+        onUndo={executeUndoToast}
+        onDismiss={() => setUndoToast(null)}
+        testID="cockpit-undo-toast"
+      />
     </View>
   );
 }

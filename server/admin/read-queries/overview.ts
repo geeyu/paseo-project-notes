@@ -4,7 +4,8 @@ import { INBOX_PROJECT_ID, type BoardItem } from "../../../shared/schema";
 import { keyFromDirectory } from "../../canvas/paths";
 import { buildLinkIndex, type LinkSnapshotIndex } from "../../links";
 import { spaceContextProjection } from "../../projections/space-context-projection";
-import { listExportRecords, reportRoot } from "../../report";
+import { listExportRecords } from "../../report/export-store";
+import { reportRoot } from "../../report/types";
 import {
   allItems,
   designsRoot,
@@ -175,14 +176,11 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
       else if (t.status === "done") done += 1;
       if (t.status !== "done" && t.priority === "high") highPriorityActive += 1;
     }
-    let drafting = 0, in_review = 0, approved = 0, implementing = 0, delivered = 0, revising = 0, unlinked = 0;
+    let drafting = 0, in_review = 0, approved = 0, unlinked = 0;
     for (const d of activeDesigns) {
       if (d.lifecycleState === "drafting") drafting += 1;
       else if (d.lifecycleState === "in_review") in_review += 1;
       else if (d.lifecycleState === "approved") approved += 1;
-      else if (d.lifecycleState === "implementing") implementing += 1;
-      else if (d.lifecycleState === "delivered") delivered += 1;
-      else if (d.lifecycleState === "revising") revising += 1;
       if (d.taskIds.length === 0) unlinked += 1;
     }
     out.boardSummary = {
@@ -194,9 +192,6 @@ export async function overview(runtime: AdminRuntime, raw: PmOverviewInput = {},
         drafting,
         in_review,
         approved,
-        implementing,
-        delivered,
-        revising,
         unlinked,
       },
     };

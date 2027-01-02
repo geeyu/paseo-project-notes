@@ -6,6 +6,7 @@ import { Pressable, SafeAreaView, Text, View } from "react-native";
 import { deriveVersionTree, type ArtboardLayout, type Comment, type DesignWorkflowFile } from "../../shared/canvas/design";
 import {
   addManualArtboard,
+  deleteManualArtboard,
   forkDesignVersion,
   getArtboardSource,
   getReport,
@@ -14,6 +15,7 @@ import {
   setPrimaryDesignVersion,
   submitReview,
   switchDesignVersion,
+  updateManualArtboard,
   type ArtboardView,
 } from "../../shared/canvas/rpc";
 import { COMPARE_OPACITIES, groupRevisionRounds, isRevisionSnapshotId } from "../../shared/canvas/view";
@@ -22,6 +24,7 @@ import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import { designLibraryUpdateMetaRpc } from "../../shared/report-rpc";
 import { fontSize, space } from "../kit";
 import { queryKeys, usePluginQueryClient } from "../queries/keys";
+import { readCachedDashboard } from "./desktop-meta-rpc";
 import {
   CanvasSessionProvider,
   CanvasUiProvider,
@@ -37,7 +40,7 @@ import {
   MobileInlineNotice,
   MobileTopBar,
 } from "./mobile-chrome";
-import type { MobileEditContentInput } from "./mobile-dialogs";
+import type { MobileEditContentInput, MobileMetaLinksSavedPayload } from "./mobile-dialogs";
 import {
   groupArtboardsByStage,
   MobileOverview,
@@ -100,12 +103,18 @@ export interface MobileCanvasPanelProps {
   onToggleArchive?(): Promise<void> | void;
   /** Optional explicit design key for metadata updates when workspaceId is not a `pn:key:*` ref. */
   designKey?: string;
-  /** Optional owning project name displayed as a read-only pill in mobile overview. */
+  /** Optional owning project id for in-canvas project/task link management. */
+  poolId?: string | null;
+  /** Optional linked task ids for in-canvas project/task link management. */
+  taskIds?: readonly string[];
+  /** Optional owning project name displayed as a pill in mobile overview. */
   poolName?: string | null;
-  /** Optional linked task titles displayed as read-only pills in mobile overview. */
+  /** Optional linked task titles displayed as pills in mobile overview. */
   taskLabels?: readonly string[];
   /** Optional explicit flag indicating this design is linked to at least one task (for non-`note-*` keys). */
   hasLinkedTask?: boolean;
+  /** Callback fired after in-canvas project/task links are saved so host state updates immediately. */
+  onMetaLinksSaved?(payload: MobileMetaLinksSavedPayload): void;
   t(key: string, values?: Record<string, string | number>): string;
 }
 
@@ -132,9 +141,12 @@ function MobileCanvasPanelBody({
   isArchived = false,
   onToggleArchive,
   designKey,
+  poolId,
+  taskIds,
   poolName,
   taskLabels,
   hasLinkedTask,
+  onMetaLinksSaved,
   t,
   callRpc,
 }: MobileCanvasPanelProps & { callRpc: CallRpc }) {
@@ -156,6 +168,10 @@ function MobileCanvasPanelBody({
   const [historyOpen, setHistoryOpen] = useState(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
   const [editContentTarget, setEditContentTarget] = useState<ArtboardView | null>(null);
+  const [editArtboardTarget, setEditArtboardTarget] = useState<ArtboardView | null>(null);
+  const [deleteArtboardTarget, setDeleteArtboardTarget] = useState<Pick<ArtboardView, "id" | "title"> | null>(null);
+  const [metaLinksOpen, setMetaLinksOpen] = useState(false);
+  const [localMetaOverride, setLocalMetaOverride] = useState<MobileMetaLinksSavedPayload | null>(null);
   const [mobileWriteBusy, setMobileWriteBusy] = useState<string | null>(null);
   const mobileWriteLockRef = useRef(false);
   const [immersive, setImmersive] = useState(false);
@@ -234,6 +250,10 @@ function MobileCanvasPanelBody({
     setHistoryOpen(false);
     setAddArtboardOpen(false);
     setEditContentTarget(null);
+    setEditArtboardTarget(null);
+    setDeleteArtboardTarget(null);
+    setMetaLinksOpen(false);
+    setLocalMetaOverride(null);
   }, [activeSlug]);
 
   const effectiveReadOnly = baseReadOnly || viewingVersion !== null;
@@ -286,10 +306,10 @@ function MobileCanvasPanelBody({
 
   const toggleImmersiveFromCanvas = useCallback(() => {
     const a = actionsRef.current;
-    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || addArtboardOpen || editContentTarget !== null || a?.gateOpen || a?.confirm) return;
+    if (annotate || a?.draft || a?.openComment || drawerOpen || menuOpen || a?.commentsOpen || historyOpen || addArtboardOpen || editContentTarget !== null || editArtboardTarget !== null || deleteArtboardTarget !== null || metaLinksOpen || a?.gateOpen || a?.confirm) return;
     if (mode?.kind !== "artboard") return;
     setImmersive((prev) => !prev);
-  }, [addArtboardOpen, annotate, drawerOpen, editContentTarget, historyOpen, menuOpen, mode?.kind]);
+  }, [addArtboardOpen, annotate, deleteArtboardTarget, drawerOpen, editArtboardTarget, editContentTarget, historyOpen, menuOpen, metaLinksOpen, mode?.kind]);
 
   const viewport = useMobileCanvasViewport({
     activeSlug,
@@ -472,11 +492,31 @@ function MobileCanvasPanelBody({
     );
   }
 
+  const resolvedDesignKey = designKey || workspaceId.replace(/^pn:(?:key|snap):/, "");
   const mobileMeta = useMemo(() => {
+    if (localMetaOverride) {
+      const cleanPool = sanitizeDisplayTitle(localMetaOverride.poolName);
+      const cleanTasks = localMetaOverride.taskLabels.map((l) => sanitizeDisplayTitle(l)).filter((l): l is string => Boolean(l));
+      return {
+        poolId: localMetaOverride.poolId,
+        taskIds: localMetaOverride.taskIds,
+        poolName: cleanPool,
+        taskLabels: cleanTasks,
+        hasLinkedTask: localMetaOverride.taskIds.length > 0,
+      };
+    }
+    const explicitPoolId = poolId !== undefined ? poolId : undefined;
+    const explicitTaskIds = taskIds !== undefined ? [...new Set(taskIds.filter(Boolean))] : undefined;
     const explicitPool = sanitizeDisplayTitle(poolName);
     const explicitTasks = (taskLabels ?? []).map((l) => sanitizeDisplayTitle(l)).filter((l): l is string => Boolean(l));
-    if (explicitPool && explicitTasks.length > 0) {
-      return { poolName: explicitPool, taskLabels: explicitTasks, hasLinkedTask: true };
+    if (explicitPool && explicitTasks.length > 0 && explicitPoolId !== undefined && explicitTaskIds !== undefined) {
+      return {
+        poolId: explicitPoolId,
+        taskIds: explicitTaskIds,
+        poolName: explicitPool,
+        taskLabels: explicitTasks,
+        hasLinkedTask: explicitTaskIds.length > 0 || explicitTasks.length > 0,
+      };
     }
     const rawKey = workspaceId.replace(/^pn:(?:key|snap):/, "");
     let entry: { poolId?: string | null; poolName?: string; noteId?: string; noteTitle?: string | null; taskIds?: string[] } | null = null;
@@ -486,16 +526,19 @@ function MobileCanvasPanelBody({
     }
     if (!entry) {
       return {
+        poolId: explicitPoolId ?? null,
+        taskIds: explicitTaskIds ?? [],
         poolName: explicitPool,
         taskLabels: explicitTasks,
-        hasLinkedTask: Boolean(hasLinkedTask) || explicitTasks.length > 0,
+        hasLinkedTask: Boolean(hasLinkedTask) || (explicitTaskIds?.length ?? 0) > 0 || explicitTasks.length > 0,
       };
     }
     const tax = queryClient.getQueryData<{ pools?: Array<{ id: string; name: string }> }>(queryKeys.taxonomy(resolvedHostId));
-    const resolvedPool = explicitPool ?? sanitizeDisplayTitle(entry.poolName) ?? (entry.poolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === entry!.poolId)?.name) : null);
-    const rawIds = entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : [];
+    const resolvedPoolId = explicitPoolId !== undefined ? explicitPoolId : (entry.poolId ?? null);
+    const resolvedPool = explicitPool ?? sanitizeDisplayTitle(entry.poolName) ?? (resolvedPoolId ? sanitizeDisplayTitle(tax?.pools?.find((p) => p.id === resolvedPoolId)?.name) : null);
+    const rawIds = explicitTaskIds ?? (entry.taskIds?.length ? entry.taskIds : entry.noteId ? [entry.noteId] : []);
     const ids = [...new Set(rawIds.filter(Boolean))];
-    const dash = queryClient.getQueryData<{ boards?: Array<{ items?: Array<{ id?: string; title?: string }> }> }>(queryKeys.dashboard(resolvedHostId));
+    const dash = readCachedDashboard(queryClient, resolvedHostId);
     const titleById = new Map<string, string>();
     for (const b of dash?.boards ?? []) for (const it of b?.items ?? []) if (it?.id && it.title) titleById.set(it.id, it.title);
     const cachedTasks = ids
@@ -503,11 +546,13 @@ function MobileCanvasPanelBody({
       .filter((l): l is string => Boolean(l));
     const resolvedTasks = explicitTasks.length > 0 ? explicitTasks : cachedTasks;
     return {
+      poolId: resolvedPoolId,
+      taskIds: ids,
       poolName: resolvedPool,
       taskLabels: resolvedTasks,
       hasLinkedTask: Boolean(hasLinkedTask) || resolvedTasks.length > 0 || ids.length > 0,
     };
-  }, [activeSlug, hasLinkedTask, poolName, queryClient, resolvedHostId, taskLabels, workspaceId]);
+  }, [activeSlug, hasLinkedTask, localMetaOverride, poolId, poolName, queryClient, resolvedHostId, taskIds, taskLabels, workspaceId]);
 
   function overviewView() {
     if (!current) return null;
@@ -519,6 +564,8 @@ function MobileCanvasPanelBody({
         readOnlyReason={effectiveReadOnly ? sendDisabledReason : null}
         poolName={mobileMeta.poolName}
         taskLabels={mobileMeta.taskLabels}
+        canEditLinks={!baseReadOnly}
+        onEditLinks={!baseReadOnly ? () => setMetaLinksOpen(true) : undefined}
         t={t}
         onOpenArtboard={openArtboard}
         onOpenStage={(stageId) => {
@@ -670,6 +717,63 @@ function MobileCanvasPanelBody({
       if (out.artboard?.id) openArtboard(out.artboard.id);
     });
   };
+  const handleUpdateArtboard = (input: { artboardId: string; title: string; width?: number }) => {
+    const clean = input.title.trim();
+    const targetSlug = activeSlugRef.current;
+    if (!clean || !targetSlug) return Promise.resolve(false);
+    return runMobileWrite(
+      "update-artboard",
+      (slug) => callRpc(updateManualArtboard, {
+        workspaceId,
+        slug,
+        artboardId: input.artboardId,
+        title: clean,
+        ...(typeof input.width === "number" && Number.isFinite(input.width) ? { width: Math.round(input.width) } : {}),
+      }).then((res) => (activeSlugRef.current === slug ? session.refetch() : Promise.resolve()).then(() => res)),
+      () => t("artboardUpdated"),
+    ).then((out) => {
+      if (!out || activeSlugRef.current !== targetSlug) return false;
+      setEditArtboardTarget(null);
+      return true;
+    });
+  };
+  const handleDeleteArtboard = (artboardId: string) => {
+    const targetSlug = activeSlugRef.current;
+    if (!targetSlug) return Promise.resolve(false);
+    const fallbackRemainingId = orderedArtboards.find((b) => b.id !== artboardId)?.id
+      ?? artboards.find((b) => b.id !== artboardId)?.id
+      ?? null;
+    const deletingActive = mode?.kind === "artboard" && mode.id === artboardId;
+    return runMobileWrite(
+      "delete-artboard",
+      (slug) => callRpc(deleteManualArtboard, { workspaceId, slug, artboardId })
+        .then((res) =>
+          (activeSlugRef.current === slug ? session.refetch() : Promise.resolve(null)).then((refetched) => ({
+            res,
+            nextBoards: refetched?.artboards ?? null,
+          })),
+        ),
+      () => t("artboardDeleted"),
+    ).then((out) => {
+      if (!out || activeSlugRef.current !== targetSlug) return false;
+      setDeleteArtboardTarget(null);
+      if (deletingActive) {
+        const nextId = out.res.remainingCount === 0
+          ? null
+          : (out.nextBoards?.find((b) => b.id !== artboardId)?.id ?? fallbackRemainingId);
+        if (nextId) openArtboard(nextId);
+        else openOverview();
+      }
+      return true;
+    });
+  };
+  const handleSavedMetaLinks = (saved: MobileMetaLinksSavedPayload) => {
+    setLocalMetaOverride(saved);
+    onMetaLinksSaved?.(saved);
+    const msg = t("metaLinksSaved");
+    toast.show(msg, { variant: "success" });
+    notify("success", msg);
+  };
   const handleLoadArtboardSource = useCallback(async (artboardId: string) => {
     const targetSlug = activeSlugRef.current;
     if (!targetSlug) return null;
@@ -741,6 +845,8 @@ function MobileCanvasPanelBody({
         gateResult: actions.gateResult,
         hasManifest: Boolean(current?.manifest),
         isReadOnly: effectiveReadOnly,
+        isBaseReadOnly: baseReadOnly,
+        artboardCount: artboards.length,
         isArchived,
         workflow,
         starter,
@@ -762,6 +868,9 @@ function MobileCanvasPanelBody({
         onConfirmDiscard: () => { act()?.setConfirmError(null); act()?.setConfirm("discard"); },
         onOpenAddArtboard: !effectiveReadOnly ? () => setAddArtboardOpen(true) : undefined,
         onOpenEditContent: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard && activeBoard.kind !== "image" ? () => setEditContentTarget({ ...activeBoard }) : undefined,
+        onOpenEditArtboard: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard ? () => setEditArtboardTarget({ ...activeBoard }) : undefined,
+        onOpenDeleteArtboard: !effectiveReadOnly && mode?.kind === "artboard" && activeBoard && artboards.length > 1 ? () => setDeleteArtboardTarget({ id: activeBoard.id, title: activeBoard.title }) : undefined,
+        onOpenMetaLinks: !baseReadOnly ? () => setMetaLinksOpen(true) : undefined,
         onToggleArchive: onToggleArchive ? handleToggleArchive : undefined,
         onDeliverDemo: () => void act()?.publishTarget(true),
         onDeliver: () => void act()?.publishTarget(false),
@@ -996,6 +1105,23 @@ function MobileCanvasPanelBody({
             onLoadEditContentSource={handleLoadArtboardSource}
             onCloseEditContent={() => setEditContentTarget(null)}
             onSubmitEditContent={handleSaveArtboardContent}
+            editArtboardBoard={editArtboardTarget}
+            editArtboardBusy={mobileWriteBusy === "update-artboard"}
+            canDeleteArtboard={artboards.length > 1}
+            onEditArtboardFromDrawer={!effectiveReadOnly ? (board) => { setDrawerOpen(false); setEditArtboardTarget({ ...board }); } : undefined}
+            onCloseEditArtboard={() => setEditArtboardTarget(null)}
+            onSubmitEditArtboard={handleUpdateArtboard}
+            onRequestDeleteArtboard={(board) => { setEditArtboardTarget(null); setDeleteArtboardTarget(board); }}
+            deleteArtboardTarget={deleteArtboardTarget}
+            deleteArtboardBusy={mobileWriteBusy === "delete-artboard"}
+            onCloseDeleteArtboard={() => setDeleteArtboardTarget(null)}
+            onConfirmDeleteArtboard={handleDeleteArtboard}
+            metaLinksOpen={metaLinksOpen}
+            designKey={resolvedDesignKey}
+            currentPoolId={mobileMeta.poolId}
+            currentTaskIds={mobileMeta.taskIds}
+            onCloseMetaLinks={() => setMetaLinksOpen(false)}
+            onSavedMetaLinks={handleSavedMetaLinks}
           />
 
           <MobileInlineNotice theme={theme} t={t} notice={inlineNotice} onDismiss={() => setInlineNotice(null)} />

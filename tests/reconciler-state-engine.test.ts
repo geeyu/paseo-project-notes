@@ -15,16 +15,13 @@ import {
   buildReconcilePrompt,
   createDefaultStockReconcileRules,
   createDefaultWorkspaceReconcileRules,
-  designDeliveryConvergenceRule,
   LlmPlanner,
   probeGitVerificationSignals,
   reconcilePlanSchema,
   runReconcilePipeline,
   StateReconciler,
-  taskDeliveredCompletionRule,
   VerificationGuard,
   type ReconcileRule,
-  type StockReconcileContext,
 } from "../server/reconciler";
 import { readDesignMeta } from "../server/design-library";
 import { WorkspaceStateBus } from "../server/state-bus";
@@ -107,12 +104,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       resolutionNote: "Try override",
     })).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
 
-    // Reconciler advances design in_review → delivered and settles remaining open decision d-auto02.
+    // Reconciler records delivery proof & settles remaining open decision d-auto02 while preserving canonical 3-state `in_review`.
     const rec = await canvasStore.reconcileDesignWorkflow(
       dir,
       "reconcile-demo",
       {
-        targetState: "delivered",
         actor: "reconciler",
         reason: "代码已提交验收通过",
         evidence: { commit: "abc1234", quote: "验收通过直接上线" },
@@ -124,17 +120,18 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       env,
     );
     expect(rec.changed).toBe(true);
-    expect(rec.workflow.state).toBe("delivered");
+    expect(rec.workflow.state).toBe("in_review");
     expect(rec.settledDecisionIds).toEqual(["d-auto02"]);
     expect(rec.workflow.decisions.find(d => d.id === "d-user01")?.chosenOptionId).toBe("sqlite");
     expect(rec.workflow.decisions.find(d => d.id === "d-auto02")?.status).toBe("resolved");
     expect(rec.workflow.delivery?.commit).toBe("abc1234");
 
-    // One-click undo restores `in_review`, reopens d-auto02 (keeps d-user01 untouched), and sets userLockedState=true.
+    // One-click undo restores `in_review`, clears reconciler delivery, reopens d-auto02 (keeps d-user01 untouched), and sets userLockedState=true.
     const undone = await canvasStore.undoLastReconcile(dir, "reconcile-demo", { reopenDecisions: true }, "2026-12-25T10:06:00.000Z", created.key, env);
     expect(undone.restoredState).toBe("in_review");
     expect(undone.reopenedDecisions).toBe(1);
     expect(undone.workflow.userLockedState).toBe(true);
+    expect(undone.workflow.delivery).toBeNull();
     expect(undone.workflow.decisions.find(d => d.id === "d-user01")?.status).toBe("resolved");
     expect(undone.workflow.decisions.find(d => d.id === "d-auto02")?.status).toBe("open");
 
@@ -142,7 +139,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const blocked = await canvasStore.reconcileDesignWorkflow(
       dir,
       "reconcile-demo",
-      { targetState: "delivered", actor: "reconciler", reason: "Auto retry" },
+      { actor: "reconciler", reason: "Auto retry", delivery: { summary: "Auto retry" } },
       "2026-12-25T10:07:00.000Z",
       created.key,
       env,
@@ -154,12 +151,13 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     await expect(
       admin.transitionDesign({ designId: created.designId, action: "start_implementing", commit: "1112223" }),
     ).rejects.toThrow("FORBIDDEN_AGENT_ACTION");
-    // Explicit `force: true` unlocks & advances `start_implementing` + `mark_delivered` + `start_revision` from delivered.
+    // Explicit `force: true` records delivery proof while keeping canonical 3-state model; approving + start_revision transitions approved -> drafting with activeBaseline preserved.
     await admin.transitionDesign({ designId: created.designId, action: "start_implementing", commit: "1112223", force: true });
     const delivered = await admin.transitionDesign({ designId: created.designId, action: "mark_delivered", commit: "4445556", summary: "Shipped", force: true });
-    expect((delivered as { state: string }).state).toBe("delivered");
+    expect((delivered as { state: string }).state).toBe("in_review");
+    await canvasStore.approveDesign(dir, "reconcile-demo", { requestId: "approve-3state-1", acceptRecommendedDefaults: true }, "2026-12-25T10:08:00.000Z", async () => ({ commit: "4445556789ab" }), created.key, env);
     const revising = await admin.transitionDesign({ designId: created.designId, action: "start_revision", reason: "v2 tweaks" });
-    expect((revising as { state: string }).state).toBe("revising");
+    expect((revising as { state: string }).state).toBe("drafting");
   });
 
   it("short-circuits casual chats, runs deterministic Stage 2A without regex fallback, handles manual aiStatus & WorkNode creation, honors lockedFields, and refreshes snapshots", async () => {
@@ -573,7 +571,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       compare: { verdict: "blocked", summary: "Overflow on 390px", pairs: [], checklist: [] },
     });
 
-    // P0-1c: Actively `revising` design (whose linked v1 task is `done`) must NOT be reverted back to `delivered`.
+    // P0-1c: Actively revising draft (`drafting` with activeBaseline) whose linked v1 task is `done` stays `drafting`.
     const revDesign = await admin.createDesign({
       slug: "revising-v2",
       title: "Revising V2",
@@ -581,7 +579,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       artboards: [{ id: "arch", title: "Arch", width: 1440 }],
       bindCurrentSpace: false,
     });
-    await admin.transitionDesign({ designId: revDesign.designId, action: "mark_delivered", summary: "v1 shipped" });
+    await canvasStore.approveDesign(revDesign.directory, "revising-v2", { requestId: "approve-rev-1" }, "2026-12-25T10:00:00.000Z", async () => ({ commit: "abcdef123456" }), revDesign.key, env);
     const doneTask = await admin.mutateTask({ action: "create", title: "V1 Ship", status: "done", linkDesignIds: [revDesign.designId] });
     expect(doneTask.task?.status).toBe("done");
     await admin.transitionDesign({ designId: revDesign.designId, action: "start_revision", reason: "v2 changes" });
@@ -590,7 +588,9 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(rec.actions.filter(a => [gateDesign.designId, blockedDesign.designId, revDesign.designId].includes(a.id))).toEqual([]);
     expect((await canvasStore.readWorkflow(gateDesign.directory, "gate-only", gateDesign.key, env)).state).toBe("in_review");
     expect((await canvasStore.readWorkflow(blockedDesign.directory, "blocked-verify", blockedDesign.key, env)).state).toBe("in_review");
-    expect((await canvasStore.readWorkflow(revDesign.directory, "revising-v2", revDesign.key, env)).state).toBe("revising");
+    const revWf = await canvasStore.readWorkflow(revDesign.directory, "revising-v2", revDesign.key, env);
+    expect(revWf.state).toBe("drafting");
+    expect(revWf.activeBaseline).toBe("v1.0");
 
     // P1-1: Task status lock enforced on `action: "transition"` as well.
     const lockedTask = await admin.mutateTask({ action: "create", title: "Locked Status Task", status: "doing" });
@@ -622,27 +622,14 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const { dir, env, boards, taxonomy, links, stateBus } = await makeEnv();
     const admin = new AdminService({ env, boards, taxonomy, links, stateBus });
 
-    // 1. llmDesignUpdateSchema rejects both `"approved"` and `"delivered"`, allowing only `"implementing"`; autoSummary allows up to 300 chars.
-    expect(
-      reconcilePlanSchema.safeParse({
-        shouldRegisterTask: false,
-        taskUpdates: [],
-        designUpdates: [{ designId: "dsn-1/spec", targetState: "approved", reason: "User said LGTM" }],
-      }).success,
-    ).toBe(false);
-    expect(
-      reconcilePlanSchema.safeParse({
-        shouldRegisterTask: false,
-        taskUpdates: [],
-        designUpdates: [{ designId: "dsn-1/spec", targetState: "delivered", reason: "Merged PR" }],
-      }).success,
-    ).toBe(false);
-    const parsedImplPlan = reconcilePlanSchema.safeParse({
+    // 1. llmDesignUpdateSchema does not accept lifecycle targetState mutations; autoSummary allows up to 300 chars.
+    const parsedDecisionPlan = reconcilePlanSchema.safeParse({
       shouldRegisterTask: false,
       taskUpdates: [{ taskId: "11111111-1111-4111-8111-111111111111", autoSummary: "a".repeat(300) }],
-      designUpdates: [{ designId: "dsn-1/spec", targetState: "implementing", reason: "Started coding" }],
+      designUpdates: [{ designId: "dsn-1/spec", reason: "User resolved option in chat" }],
     });
-    expect(parsedImplPlan.success).toBe(true);
+    expect(parsedDecisionPlan.success).toBe(true);
+    expect("targetState" in (parsedDecisionPlan.data!.designUpdates[0] ?? {})).toBe(false);
     expect(
       reconcilePlanSchema.safeParse({
         shouldRegisterTask: false,
@@ -651,7 +638,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
       }).success,
     ).toBe(false);
 
-    // 2. buildReconcilePrompt forbids `"approved"`, `"delivered"`, and auto-`convergeRemainingOpen`, and gates `shouldRegisterTask / taskCreate` strictly on `isManual`.
+    // 2. buildReconcilePrompt forbids mutating design lifecycle states and gates `shouldRegisterTask / taskCreate` strictly on `isManual`.
     const sampleProbe = {
       workspaceId: "wks_prompt",
       agentId: null,
@@ -668,7 +655,7 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(autoPrompt).not.toMatch(/to `approved`/);
     expect(autoPrompt).not.toMatch(/to `delivered`/);
     expect(autoPrompt).not.toContain("convergeRemainingOpen=true");
-    expect(autoPrompt).toContain("approveDesign");
+    expect(autoPrompt).toContain("human-controlled");
     expect(autoPrompt).toMatch(/FORBIDDEN/i);
     expect(autoPrompt).toContain("<=300 chars");
     expect(manualPrompt).not.toMatch(/FORBIDDEN/i);
@@ -1453,13 +1440,11 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect((await links.snapshotIndex()).projectByDesign.get(design.designId)).toBe(poolB.id);
     expect((await readDesignMeta(env))[design.designId]?.poolId).toBeUndefined();
 
-    // 3. ReconcileRule[] pipeline composes stages cleanly and enforces TASK_TRANSITION_TABLE on taskDeliveredCompletionRule.
+    // 3. ReconcileRule[] pipeline composes stages cleanly and retires all legacy 6-state stock design rules.
     expect(createDefaultWorkspaceReconcileRules().map(r => r.id)).toEqual([
       "workspace-active-coding-task",
     ]);
-    expect(createDefaultStockReconcileRules().map(r => r.id)).toEqual([
-      "task-delivered-completion",
-    ]);
+    expect(createDefaultStockReconcileRules().map(r => r.id)).toEqual([]);
 
     const order: string[] = [];
     const customRules: ReconcileRule<{ tag: string }>[] = [
@@ -1481,60 +1466,6 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     const pipelineActions = await runReconcilePipeline(customRules, { tag: "demo" });
     expect(order).toEqual(["1:demo", "2:demo"]);
     expect(pipelineActions.map(a => a.id)).toEqual(["t1", "d1"]);
-
-    // Statechart guard inside taskDeliveredCompletionRule: user-locked status MUST be skipped even when design is delivered!
-    const lockedStatusTask = (await boards.write({
-      projectId: INBOX_PROJECT_ID,
-      requestId: "locked-status-delivered-design",
-      operation: {
-        type: "create",
-        fields: {
-          kind: "task",
-          title: "User Locked Status Task",
-          body: "",
-          status: "doing",
-          priority: "normal",
-          pinned: false,
-          lockedFields: ["status"],
-        },
-      },
-    })).board.items.find(i => i.title === "User Locked Status Task")!;
-    await links.link({ relation: "design_task", fromType: "design", fromId: design.designId, toType: "task", toId: lockedStatusTask.id });
-    const stockCtx: StockReconcileContext = {
-      dryRun: true,
-      nowIso: "2026-12-29T12:00:00.000Z",
-      root: path.join(env.PASEO_HOME!, "designs"),
-      env,
-      deps: { boards, taxonomy, links, env },
-      guard,
-      allTasks: [lockedStatusTask],
-      taskById: new Map([[lockedStatusTask.id, lockedStatusTask]]),
-      activeDesigns: [],
-      meta: {},
-      linkIndex: await links.snapshotIndex(),
-      designStateCache: new Map([
-        [design.designId, {
-          state: {
-            workflow: {
-              version: 1,
-              state: "delivered",
-              updatedAt: "2026-12-29T11:00:00.000Z",
-              decisions: [],
-              delivery: { commit: "deadbeef", summary: "shipped" },
-              history: [],
-            },
-            reports: [],
-          } as never,
-          proof: { passed: true, summary: "verified" },
-        }],
-      ]),
-      touchedWorkspaces: new Set(),
-      deliveredDesignRefs: new Set(),
-    };
-    const lockedActions = await taskDeliveredCompletionRule.apply(stockCtx);
-    expect(lockedActions).toEqual([]);
-    // Retired designDeliveryConvergenceRule is a strict no-op even when invoked directly.
-    expect(await designDeliveryConvergenceRule.apply(stockCtx)).toEqual([]);
   });
 
   it("persists single-track sanitized task_summaries (AC-T1, AC-D1), exposes summaries via pm_get & task-context, and splits pivot subtasks via parentId on manual reconcile (AC-T2, AC-T4)", async () => {

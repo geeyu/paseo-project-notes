@@ -125,16 +125,16 @@ function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undef
 }
 
 /**
- * Unlocked `approved/implementing/delivered -> revising` transition for callers already holding
+ * Unlocked `approved -> drafting` revision-start transition for callers already holding
  * `withDesignDirLock(dir, ...)` (such as `page-ops.ts` write operations).
- * Returns `true` iff workflow state actually transitioned to `revising`.
+ * Preserves `activeBaseline` and bumps `workingVersion` so the revision can be approved or discarded.
+ * Returns `true` iff workflow state actually transitioned to `drafting`.
  */
 export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string): Promise<boolean> {
   await ensureDesignExists(dir, slug);
   const file = await readWorkflowFromDir(dir);
-  const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
-  if (!confirmed || !file.activeBaseline) return false;
-  const tr = transitionDesignState(file.state, "revising", {
+  if (file.state !== "approved" || !file.activeBaseline) return false;
+  const tr = transitionDesignState(file.state, "drafting", {
     actor: "user",
     hasBaseline: Boolean(file.activeBaseline),
   });
@@ -163,19 +163,18 @@ export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string)
   return false;
 }
 
-/** approved/implementing/delivered → revising when an artboard is edited after confirmation. */
+/** `approved -> drafting` (preserving `activeBaseline`) when an artboard is edited after confirmation. */
 export async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<boolean> {
   const dir = designDir(root, slug, designKey, env);
   return withDesignDirLock(dir, () => enterRevisingIfApprovedUnlocked(dir, slug), env).catch(() => false);
 }
 
-/** Sending comments returns an in-review design to drafting; on an approved/implementing/delivered design it starts a revision. */
+/** Sending comments returns an `in_review` design to `drafting`; on an `approved` design it opens a revision draft (`drafting` with `activeBaseline` preserved). */
 export async function transitionAfterCommentsSent(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
   const nowIso = new Date().toISOString();
   await updateWorkflow(root, slug, ({ file }) => {
-    const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
-    if (confirmed && file.activeBaseline) {
-      const tr = transitionDesignState(file.state, "revising", {
+    if (file.state === "approved" && file.activeBaseline) {
+      const tr = transitionDesignState(file.state, "drafting", {
         actor: "user",
         hasBaseline: Boolean(file.activeBaseline),
       });
@@ -364,7 +363,7 @@ export function approveDesign(
         `Version tree has reached the maximum limit of ${MAX_VERSION_NODES} versions`,
       );
     }
-    const isRevision = current.state === "revising" || current.activeBaseline !== null;
+    const isRevision = current.activeBaseline !== null;
     const version = isRevision
       ? current.workingVersion && current.workingVersion !== current.activeBaseline
         ? current.workingVersion
@@ -433,11 +432,11 @@ export function startRevision(
   env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
   return updateWorkflow(root, slug, ({ file }) => {
-    if (file.state === "revising") return { file, result: file };
-    if (!file.activeBaseline && file.state !== "implementing" && file.state !== "delivered") {
+    if (file.state === "drafting" && file.activeBaseline) return { file, result: file };
+    if (!file.activeBaseline) {
       throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineStartRevision"));
     }
-    const tr = transitionDesignState(file.state, "revising", {
+    const tr = transitionDesignState(file.state, "drafting", {
       actor: "user",
       hasBaseline: Boolean(file.activeBaseline),
     });
@@ -447,7 +446,7 @@ export function startRevision(
     const next: DesignWorkflowFile = {
       ...file,
       state: tr.next,
-      workingVersion: nextMinorVersion(file.activeBaseline ?? file.workingVersion),
+      workingVersion: nextMinorVersion(file.activeBaseline),
       lastActor: "user",
       userLockedState: false,
       stateHistory: appendAudit(file.stateHistory, {
@@ -484,10 +483,9 @@ export function discardRevision(
     await ensureDesignExists(dir, slug);
     const current = await readWorkflowFromDir(dir);
     if (input.requestId && (current.processedRequestIds ?? []).includes(input.requestId)) return current;
-    if (current.state !== "revising") {
+    if (current.state !== "drafting" || !current.activeBaseline) {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowDiscardInvalidState", { state: current.state }));
     }
-    if (!current.activeBaseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.workflowNoBaselineToRestore"));
     const baseline = current.baselines.find((candidate) => candidate.version === current.activeBaseline);
     if (!baseline) throw new DesignWorkflowError("NO_BASELINE", t("serverCanvas.baselineNotFound", { version: current.activeBaseline }));
     const tr = transitionDesignState(current.state, "approved", {
@@ -593,10 +591,7 @@ export function reopenDecision(
     };
     const decisions = [...file.decisions];
     decisions[index] = decision;
-    const lockState =
-      file.state === "approved" || file.state === "delivered" || file.state === "implementing"
-        ? true
-        : file.userLockedState;
+    const lockState = file.state === "approved" ? true : file.userLockedState;
     const next: DesignWorkflowFile = { ...file, decisions, ...(lockState !== undefined ? { userLockedState: lockState } : {}), updatedAt: nowIso };
     return { file: next, result: { decision, workflow: next } };
   }, designKey, env);
@@ -663,15 +658,15 @@ export interface ReconcileDesignInput {
     resolutionNote: string;
     evidence?: StateEvidence;
   }>;
-  /** When true on transition to `delivered`, automatically settle any remaining open decisions as `converged`. */
+  /** When true alongside `delivery` evidence, settle remaining open decisions as `resolved`. */
   convergeRemainingOpen?: boolean;
   /** Bypass `userLockedState` only when explicitly invoked by the human or explicit CLI transition. */
   force?: boolean;
 }
 
 /**
- * Advances a design's lifecycle and/or converges open decisions atomically with an audit trail
- * that supports one-click undo in the UI.
+ * Converges open decisions and/or records delivery proof atomically with an audit trail
+ * while keeping the physical workflow strictly on the 3-state model (`drafting` / `in_review` / `approved`).
  */
 export function reconcileDesignWorkflow(
   root: string,
@@ -682,33 +677,16 @@ export function reconcileDesignWorkflow(
   env?: Record<string, string | undefined>,
 ): Promise<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }> {
   return updateWorkflow<{ changed: boolean; workflow: DesignWorkflowFile; settledDecisionIds: string[] }>(root, slug, ({ file }) => {
-    if (
-      input.targetState !== undefined
-      && input.targetState !== "implementing"
-      && input.targetState !== "delivered"
-      && !(input.targetState === "approved" && file.state === "approved")
-    ) {
+    if (input.targetState !== undefined && input.targetState !== file.state) {
       throw new DesignWorkflowError(
         "INVALID_STATE",
         input.targetState === "approved"
           ? "Cannot directly transition a design to approved without a baseline snapshot; use approveDesign to lock a baseline"
-          : `Reconciler only allows transitioning design state to implementing or delivered, not ${input.targetState}`,
+          : `Reconciler cannot transition design lifecycle state (${file.state} -> ${input.targetState}); designs use the 3-state human-controlled lifecycle`,
       );
     }
     if (file.userLockedState && !input.force && input.actor !== "user") {
       return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
-    }
-    let resolvedTargetState: DesignLifecycleState = file.state;
-    if (input.targetState !== undefined) {
-      const tr = transitionDesignState(file.state, input.targetState, {
-        actor: input.actor,
-        hasBaseline: Boolean(file.activeBaseline),
-        force: input.force,
-      });
-      if (!tr.ok) {
-        throw new DesignWorkflowError("INVALID_STATE", tr.reason);
-      }
-      resolvedTargetState = tr.next;
     }
     const settledDecisionIds: string[] = [];
     let decisionsChanged = false;
@@ -737,7 +715,7 @@ export function reconcileDesignWorkflow(
       }
       if (
         input.convergeRemainingOpen
-        && input.targetState === "delivered"
+        && input.delivery
         && decision.status === "open"
         && !(input.actor !== "user" && decision.actor === "user")
       ) {
@@ -757,26 +735,25 @@ export function reconcileDesignWorkflow(
       return decision;
     });
 
-    const nextState = resolvedTargetState;
-    const stateChanged = nextState !== file.state;
-    const delivery = input.targetState === "delivered"
+    const delivery = input.delivery
       ? designDeliverySchema.parse({
-          deliveredAt: input.delivery?.deliveredAt ?? nowIso,
-          ...(input.delivery?.commit ?? input.evidence?.commit ? { commit: input.delivery?.commit ?? input.evidence?.commit } : {}),
-          ...(input.delivery?.branch ? { branch: input.delivery.branch } : {}),
-          ...(input.delivery?.taskId ?? input.evidence?.taskId ? { taskId: input.delivery?.taskId ?? input.evidence?.taskId } : {}),
-          ...(input.delivery?.summary ? { summary: input.delivery.summary } : { summary: input.reason }),
+          deliveredAt: input.delivery.deliveredAt ?? nowIso,
+          ...(input.delivery.commit ?? input.evidence?.commit ? { commit: input.delivery.commit ?? input.evidence?.commit } : {}),
+          ...(input.delivery.branch ? { branch: input.delivery.branch } : {}),
+          ...(input.delivery.taskId ?? input.evidence?.taskId ? { taskId: input.delivery.taskId ?? input.evidence?.taskId } : {}),
+          ...(input.delivery.summary ? { summary: input.delivery.summary } : { summary: input.reason }),
           actor: input.actor,
         })
       : file.delivery;
+    const deliveryChanged = Boolean(input.delivery && JSON.stringify(delivery) !== JSON.stringify(file.delivery));
 
-    if (!stateChanged && !decisionsChanged) {
+    if (!deliveryChanged && !decisionsChanged) {
       return { file, result: { changed: false, workflow: file, settledDecisionIds: [] } };
     }
     const audit: WorkflowTransitionAudit = {
       id: `t-${randomBytes(4).toString("hex")}`,
       from: file.state,
-      to: nextState,
+      to: file.state,
       actor: input.actor,
       reason: input.reason,
       ...(input.evidence ? { evidence: input.evidence } : {}),
@@ -785,7 +762,6 @@ export function reconcileDesignWorkflow(
     };
     const next: DesignWorkflowFile = {
       ...file,
-      state: nextState,
       decisions,
       ...(delivery !== undefined ? { delivery } : {}),
       lastActor: input.actor,
@@ -839,7 +815,7 @@ export function undoLastReconcile(
       ...file,
       state: undoTransition.next,
       decisions,
-      ...(target.to === "delivered" ? { delivery: null } : {}),
+      ...(file.delivery?.actor === "reconciler" ? { delivery: null } : {}),
       lastActor: "user",
       userLockedState: true,
       stateHistory: appendAudit(file.stateHistory, {
@@ -897,7 +873,7 @@ export function addDecision(
   }, designKey, env);
 }
 
-/** Records (or replaces) one pending revision change; editing an approved design enters revising first. */
+/** Records (or replaces) one pending revision change; editing an approved design enters a revision draft first. */
 export function recordRevisionChange(
   root: string,
   slug: string,
@@ -910,7 +886,7 @@ export function recordRevisionChange(
   return updateWorkflow(root, slug, ({ file }) => {
     let base = file;
     if (base.state === "approved" && base.activeBaseline) {
-      const tr = transitionDesignState(base.state, "revising", {
+      const tr = transitionDesignState(base.state, "drafting", {
         actor: "agent",
         hasBaseline: Boolean(base.activeBaseline),
       });
@@ -933,7 +909,7 @@ export function recordRevisionChange(
         }),
       };
     }
-    if (base.state !== "revising") {
+    if (base.state !== "drafting" || !base.activeBaseline) {
       throw new DesignWorkflowError("INVALID_STATE", t("serverCanvas.workflowRecordChangeInvalidState", { state: base.state }));
     }
     const pending = [...base.pendingChanges];
@@ -981,14 +957,9 @@ export async function setDesignStateManual(
       drafting: 0,
       in_review: 1,
       approved: 2,
-      implementing: 3,
-      delivered: 4,
-      revising: 2,
     };
     const isManualRollback = order[tr.next] < order[current.state];
-    const delivery = tr.next === "delivered"
-      ? (current.delivery ?? { deliveredAt: nowIso, summary: t("serverDesign.manualDeliveredSummary"), actor: "user" as const })
-      : tr.next === "drafting" || tr.next === "in_review" || isManualRollback ? null : current.delivery;
+    const delivery = tr.next === "drafting" || tr.next === "in_review" || isManualRollback ? null : current.delivery;
     const next = designWorkflowFileSchema.parse({
       ...current,
       state: tr.next,

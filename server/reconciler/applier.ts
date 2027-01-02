@@ -220,12 +220,12 @@ export class PlanApplier {
       });
     }
 
-    // 3. Guarded design lifecycle & decision convergence updates.
+    // 3. Guarded design decision convergence updates (lifecycle states remain human-controlled).
     const designById = new Map(probe.linkedDesigns.map(d => [d.designId, d]));
     for (const upd of plan.designUpdates) {
       const design = designById.get(upd.designId);
       if (!design) continue;
-      const { targetState, decisionUpdates, stateWillChange, shouldApply } = this.guard.validateDesignUpdate(design, upd);
+      const { decisionUpdates, shouldApply } = this.guard.validateDesignUpdate(design, upd);
       if (!shouldApply) continue;
       const prevState = design.workflow.state;
       const evidence: StateEvidence = {
@@ -236,7 +236,6 @@ export class PlanApplier {
         const res = await canvasStore.reconcileDesignWorkflow(
           design.dir, design.slug,
           {
-            ...(targetState ? { targetState } : {}),
             actor: "reconciler",
             reason: upd.reason,
             evidence,
@@ -251,11 +250,8 @@ export class PlanApplier {
           nowIso, design.key, this.env(),
         ).catch(() => null);
         if (!res?.changed) continue;
-        if (stateWillChange && targetState) {
-          runOutcome.designTransitions.push({ workspaceId: `pn:key:${design.key}`, slug: design.slug, title: design.title, from: prevState, to: targetState, undoable: true });
-        }
       }
-      actions.push({ entity: "design", id: design.designId, title: design.title, action: stateWillChange ? "transitioned" : "converged", from: prevState, to: targetState ?? prevState, reason: upd.reason, applied: !dryRun });
+      actions.push({ entity: "design", id: design.designId, title: design.title, action: "converged", from: prevState, to: prevState, reason: upd.reason, applied: !dryRun });
     }
   }
 

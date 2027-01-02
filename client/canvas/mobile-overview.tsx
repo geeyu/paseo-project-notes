@@ -42,6 +42,8 @@ export interface MobileOverviewProps {
   readOnlyReason?: string | null;
   poolName?: string | null;
   taskLabels?: readonly string[];
+  canEditLinks?: boolean;
+  onEditLinks?(): void;
   t: Translate;
   onOpenArtboard(id: string): void;
   onOpenStage(stageId: string): void;
@@ -62,6 +64,8 @@ export function MobileOverview({
   readOnlyReason,
   poolName,
   taskLabels,
+  canEditLinks,
+  onEditLinks,
   t,
   onOpenArtboard,
   onOpenStage,
@@ -181,22 +185,65 @@ export function MobileOverview({
 
   return (
     <ScrollView style={{ flex: 1 }} contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: 96 }}>
-      {poolName || (taskLabels && taskLabels.length > 0) ? (
-        <View testID="mobile-overview-meta-pills" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-          {poolName ? (
-            <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
-              <Icon name="Folder" size={12} color={colors.foregroundMuted} />
-              <Text numberOfLines={1} style={{ maxWidth: 160, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{poolName}</Text>
-            </View>
-          ) : null}
-          {(taskLabels ?? []).map((label, idx) => (
-            <View key={`${label}-${idx}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
-              <Icon name="Link" size={12} color={accentMark} />
-              <Text numberOfLines={1} style={{ maxWidth: 180, color: colors.foreground, fontSize: fontSize.meta }}>{label}</Text>
-            </View>
-          ))}
-        </View>
-      ) : null}
+      {(() => {
+        const hasMetaPills = Boolean(poolName || (taskLabels && taskLabels.length > 0));
+        const linksEditable = Boolean(onEditLinks && (canEditLinks ?? !readOnly));
+        if (!hasMetaPills && !linksEditable) return null;
+        const pillsContent = (
+          <>
+            {poolName ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface2, borderWidth: 1, borderColor: colors.border }}>
+                <Icon name="Folder" size={12} color={colors.foregroundMuted} />
+                <Text numberOfLines={1} style={{ maxWidth: 160, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>{poolName}</Text>
+              </View>
+            ) : null}
+            {(taskLabels ?? []).map((label, idx) => (
+              <View key={`${label}-${idx}`} style={{ flexDirection: "row", alignItems: "center", gap: 4, paddingHorizontal: space.sm, paddingVertical: 3, borderRadius: radius.full, backgroundColor: colors.surface1, borderWidth: 1, borderColor: colors.border }}>
+                <Icon name="Link" size={12} color={accentMark} />
+                <Text numberOfLines={1} style={{ maxWidth: 180, color: colors.foreground, fontSize: fontSize.meta }}>{label}</Text>
+              </View>
+            ))}
+            {!hasMetaPills && linksEditable ? (
+              <View style={{ flexDirection: "row", alignItems: "center", gap: 4 }}>
+                <Icon name="Link" size={13} color={accentMark} />
+                <Text numberOfLines={1} style={{ color: colors.foregroundMuted, fontSize: fontSize.meta }}>{t("metaEditLinks")}</Text>
+              </View>
+            ) : null}
+          </>
+        );
+        if (linksEditable) {
+          return (
+            <Pressable
+              testID="mobile-overview-edit-links-btn"
+              accessibilityRole="button"
+              accessibilityLabel={t("metaEditLinks")}
+              onPress={onEditLinks}
+              style={({ pressed }) => ({
+                minHeight: 44,
+                flexDirection: "row",
+                alignItems: "center",
+                gap: space.sm,
+                paddingHorizontal: space.sm,
+                paddingVertical: space.xs,
+                borderRadius: radius.md,
+                borderWidth: 1,
+                borderColor: colors.border,
+                backgroundColor: pressed ? colors.surface2 : colors.surface1,
+              })}
+            >
+              <View testID={hasMetaPills ? "mobile-overview-meta-pills" : undefined} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                {pillsContent}
+              </View>
+              <Icon name="Pencil" size={14} color={colors.foregroundMuted} />
+            </Pressable>
+          );
+        }
+        return (
+          <View testID="mobile-overview-meta-pills" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+            {pillsContent}
+          </View>
+        );
+      })()}
       {bannerModel ? (
         <View
           style={{

@@ -141,8 +141,7 @@ export function collectNeedsYouItems(args: {
 
   const nowMs = Date.parse(args.generatedAt);
   for (const design of args.designsByRef.values()) {
-    // Skip already-delivered designs and designs explicitly dismissed by the user (until updated again).
-    if (design.lifecycleState === "delivered") continue;
+    // Skip designs explicitly dismissed by the user (until updated again).
     const dismissedAt = args.designMetas[design.ref]?.dismissedNeedsYouAt;
     if (dismissedAt && dismissedAt >= design.updatedAt) continue;
 

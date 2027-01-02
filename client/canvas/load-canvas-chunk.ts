@@ -50,13 +50,15 @@ async function fetchFromRpc(
   generation: number,
 ): Promise<CanvasChunkModule> {
   const fetched = await fetchChunkText(callRpc, getClientChunk, CANVAS_CHUNK, mismatch);
-  if (peekRuntimeSlots()?.canvasChunkSlot === slot && generation === slot.generation) {
-    slot.textHash = fetched.hash;
-    registerRuntimeCleanup("canvas-chunk:text", () => {
-      deleteCachedChunkText(CANVAS_CHUNK.name);
-      deleteCachedChunkText(fetched.hash);
-    });
+  if (peekRuntimeSlots()?.canvasChunkSlot !== slot || generation !== slot.generation) {
+    deleteCachedChunkText(fetched.hash);
+    throw mismatch();
   }
+  slot.textHash = fetched.hash;
+  registerRuntimeCleanup("canvas-chunk:text", () => {
+    deleteCachedChunkText(CANVAS_CHUNK.name);
+    deleteCachedChunkText(fetched.hash);
+  });
   const chunk = evalChunkFactory(
     fetched.code,
     CANVAS_CHUNK,

@@ -18,3 +18,15 @@ export function writePref(key: string, value: string): void {
 export function removePref(key: string): void {
   removeStorage(key);
 }
+
+const ONBOARDED_KEY = "project-notes.onboarded";
+
+export function readOnboarded(): boolean {
+  const pref = readPref(ONBOARDED_KEY);
+  // Without readable Web Storage there is nowhere to remember the choice, so the guide is skipped.
+  return !pref.available || pref.value === "1";
+}
+
+export function markOnboarded(): void {
+  writePref(ONBOARDED_KEY, "1");
+}

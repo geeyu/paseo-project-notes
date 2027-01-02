@@ -78,10 +78,10 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
     }> = [
       { wf: makeWorkflow({ state: "drafting" }), state: "drafting", label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
       { wf: makeWorkflow({ state: "in_review" }), state: "in_review", label: "statusInReview", desktopTone: "warning", shareTone: "warning", shareKey: "pending", isReviewing: true },
-      { wf: makeWorkflow({ state: "revising", workingVersion: "v1.1" }), state: "drafting", label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
+      { wf: makeWorkflow({ state: "revising" as never, workingVersion: "v1.1" }), state: "drafting", label: "statusDraft", desktopTone: "accent", shareTone: "neutral", shareKey: "draft", isReviewing: false },
       { wf: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), state: "approved", label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
-      { wf: makeWorkflow({ state: "implementing", activeBaseline: "v1.0" }), state: "approved", label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
-      { wf: makeWorkflow({ state: "delivered", activeBaseline: "v2.0" }), state: "approved", label: 'statusApproved:{"version":"v2.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
+      { wf: makeWorkflow({ state: "implementing" as never, activeBaseline: "v1.0" }), state: "approved", label: 'statusApproved:{"version":"v1.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
+      { wf: makeWorkflow({ state: "delivered" as never, activeBaseline: "v2.0" }), state: "approved", label: 'statusApproved:{"version":"v2.0"}', desktopTone: "success", shareTone: "success", shareKey: "approved", isReviewing: false },
     ];
     for (const c of cases) {
       const result = deriveWorkflowStatus(c.wf, false, t);
@@ -152,12 +152,8 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
     ).toMatchObject({ key: "confirm-design", labelKey: "actionConfirmDesign", confirmKind: "approve" });
 
     expect(
-      derivePrimaryWorkflowAction({ isReadOnly: false, hasManifest: true, workflow: makeWorkflow({ state: "revising" }), starter: false, devAgents: [] }),
+      derivePrimaryWorkflowAction({ isReadOnly: false, hasManifest: true, workflow: makeWorkflow({ state: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" }), starter: false, devAgents: [] }),
     ).toMatchObject({ key: "confirm-revision", labelKey: "actionConfirmRevision", confirmKind: "approve" });
-
-    expect(
-      derivePrimaryWorkflowAction({ isReadOnly: false, hasManifest: true, workflow: makeWorkflow({ state: "delivered", activeBaseline: "v1.0" }), starter: false, devAgents: devSynced }),
-    ).toMatchObject({ key: "share", labelKey: "actionShare", confirmKind: null });
 
     expect(
       derivePrimaryWorkflowAction({ isReadOnly: false, hasManifest: true, workflow: makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), starter: false, devAgents: [] }),
@@ -231,7 +227,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
 
     expect(needsWorkflowAttention(makeWorkflow({ state: "drafting" }), [])).toBe(false);
     expect(needsWorkflowAttention(makeWorkflow({ state: "in_review" }), [])).toBe(true);
-    expect(needsWorkflowAttention(makeWorkflow({ state: "revising" }), [])).toBe(true);
+    expect(needsWorkflowAttention(makeWorkflow({ state: "drafting", activeBaseline: "v1.0", workingVersion: "v1.1" }), [])).toBe(true);
     expect(needsWorkflowAttention(makeWorkflow({ state: "drafting", decisions: [makeDecision()] }), [])).toBe(true);
     expect(needsWorkflowAttention(makeWorkflow({ state: "approved", activeBaseline: "v1.0" }), devStale)).toBe(true);
 
@@ -269,11 +265,11 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       deriveOverviewBanner({ workflow: makeWorkflow(), devAgents: [], readOnly: true, showArchivedWithoutReason: true }, t),
     ).toMatchObject({ kind: "archived", title: "overviewArchived", text: "overviewArchivedBody", tone: "neutral" });
 
-    // Legacy revising collapses onto drafting (returns null banner in 3-state display).
+    // Revision draft (`drafting` with activeBaseline) returns null banner in 3-state display.
     const revBanner = deriveOverviewBanner(
       {
         workflow: makeWorkflow({
-          state: "revising",
+          state: "drafting",
           activeBaseline: "v1.0",
           workingVersion: "v1.1",
           pendingChanges: [{ artboardId: "a1", kind: "modified", summary: "Updated CTA" }],
@@ -293,15 +289,15 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       ),
     ).toMatchObject({ kind: "unsynced", tone: "accent" });
 
-    // Legacy delivered collapses onto approved while preserving delivery summary & reconciler audit.
+    // Approved with delivery proof preserves delivery summary & reconciler audit.
     const delivered = deriveOverviewBanner(
       {
         workflow: makeWorkflow({
-          state: "delivered",
+          state: "approved",
           activeBaseline: "v1.0",
           lastActor: "reconciler",
           delivery: { deliveredAt: "2026-12-28T00:00:00.000Z", commit: "abcdef1234567", summary: "Shipped checkout", actor: "reconciler" },
-          stateHistory: [{ id: "audit-1", from: "implementing", to: "delivered", actor: "reconciler", reason: "Commit landed", at: "2026-12-28T00:00:00.000Z" }],
+          stateHistory: [{ id: "audit-1", from: "approved", to: "approved", actor: "reconciler", reason: "Commit landed", at: "2026-12-28T00:00:00.000Z" }],
         }),
         devAgents: [],
         readOnly: false,
@@ -329,7 +325,7 @@ describe("shared/canvas/workflow-presenter (Headless Domain Controller)", () => 
       evidence: { quote: "User confirmed sidebar" },
     });
     const wf = makeWorkflow({
-      state: "revising",
+      state: "drafting",
       activeBaseline: "v1.0",
       workingVersion: "v1.1",
       baselines: [{ version: "v1.0", commit: "1234567", approvedAt: "2026-12-28T00:00:00.000Z", changes: [], syncedAgentIds: [] }],

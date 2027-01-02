@@ -1,0 +1,18 @@
+{
+  "@pn/canvas-shared/shared-views": "client/canvas/shared-views.tsx",
+  "@pn/canvas-shared/use-design-controller": "client/canvas/use-design-controller.ts",
+  "@pn/canvas-shared/use-design-session": "client/canvas/use-design-session.ts",
+  "@pn/canvas-shared/use-design-workflow": "client/canvas/use-design-workflow.ts",
+  "@pn/canvas-shared/rpc": "shared/canvas/rpc.ts",
+  "@pn/canvas-shared/workflow-presenter": "shared/canvas/workflow-presenter.ts",
+  "@pn/canvas-shared/view": "shared/canvas/view.ts",
+  "@pn/canvas-shared/runtime-protocol": "shared/canvas/runtime-protocol.ts",
+  "@pn/canvas-shared/boot-script": "shared/canvas/boot-script.ts",
+  "@pn/canvas-shared/design-canvas-api": "client/design-canvas-api.ts",
+  "@pn/canvas-shared/runtime-loader": "client/canvas/runtime-loader.ts",
+  "@pn/canvas-shared/types": "client/canvas/types.ts",
+  "@pn/canvas-shared/desktop-meta-rpc": "client/canvas/desktop-meta-rpc.ts",
+  "@pn/canvas-shared/translations": "client/canvas/translations.ts",
+  "@pn/canvas-shared/csp": "client/canvas/csp.ts",
+  "@pn/canvas-shared/prompts": "shared/canvas/prompts.ts"
+}

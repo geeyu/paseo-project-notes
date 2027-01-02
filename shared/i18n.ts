@@ -251,6 +251,7 @@ export interface Translator {
   readonly language: string;
   readonly hash: string;
   t(id: string, params?: Params): string;
+  has?(id: string): boolean;
 }
 
 export type TranslatorFactory = (
@@ -294,6 +295,9 @@ function createFallbackTranslator(
   return {
     language,
     hash: options.hash ?? "",
+    has(id) {
+      return selectForm(id) !== undefined;
+    },
     t(id, params) {
       const raw = selectForm(id, typeof params?.count === "number" ? params.count : undefined);
       if (raw === undefined) return showId ? id : "";
@@ -318,25 +322,100 @@ export function createTranslator(
 const defaults: Catalog[] = [{ kitText: kitTextZh }];
 const sourceTranslator = createFallbackTranslator(SOURCE_LANGUAGE, defaults, { missing: "empty" });
 let bound: Translator | null = null;
+const extraLayers = new Map<symbol, Translator>();
+const compositeTranslators = new WeakSet<Translator>();
+let layerVersion = 0;
+let cachedComposite: { bound: Translator | null; version: number; translator: Translator } | null = null;
 const listeners = new Set<() => void>();
+
+function notifyListeners(): void {
+  for (const listener of Array.from(listeners)) {
+    try { listener(); } catch { /* isolate broken views */ }
+  }
+}
 
 /** Kit modules register built-in zh-CN strings used only while no host/server translator is bound. */
 export function addDefaults(catalog: Catalog): void {
   if (!defaults.includes(catalog)) defaults.push(catalog);
 }
 
-/** Switches the active translator and notifies listeners. */
+/** Switches the active primary translator and notifies listeners. */
 export function bindTranslator(next: Translator | null): void {
+  if (next && compositeTranslators.has(next)) return;
   if (next === bound) return;
   bound = next;
-  for (const listener of Array.from(listeners)) {
-    try { listener(); } catch { /* isolate broken views */ }
-  }
+  cachedComposite = null;
+  notifyListeners();
 }
 
-export const translator = (): Translator => bound ?? sourceTranslator;
-export const t = (id: string, params?: Params): string => (bound ?? sourceTranslator).t(id, params);
-export const currentLanguage = (): string => (bound ?? sourceTranslator).language;
+/**
+ * Registers or updates an additive chunk translator layer on the shared `@pn/core/i18n` singleton.
+ * Ensures multiple lazily loaded client chunks (`ui`, `cockpit`, `dialogs`, `gallery`, `spaces`, etc.)
+ * combine their pruned translation catalogs without clobbering each other's keys.
+ */
+export function registerTranslatorLayer(layerId: symbol, next: Translator): () => void {
+  const prev = extraLayers.get(layerId);
+  if (prev !== next) {
+    extraLayers.set(layerId, next);
+    layerVersion += 1;
+    cachedComposite = null;
+    notifyListeners();
+  }
+  return () => {
+    if (extraLayers.delete(layerId)) {
+      layerVersion += 1;
+      cachedComposite = null;
+      notifyListeners();
+    }
+  };
+}
+
+/** Removes all additive chunk translator layers (called on plugin unload). */
+export function clearTranslatorLayers(): void {
+  if (extraLayers.size === 0) return;
+  extraLayers.clear();
+  layerVersion += 1;
+  cachedComposite = null;
+  notifyListeners();
+}
+
+function resolveCompositeTranslation(id: string, params?: Params): string {
+  if (bound) {
+    if (extraLayers.size === 0) return bound.t(id, params);
+    if (bound.has ? bound.has(id) : false) return bound.t(id, params);
+  }
+  for (const layer of extraLayers.values()) {
+    if (layer.has ? layer.has(id) : true) return layer.t(id, params);
+  }
+  return (bound ?? sourceTranslator).t(id, params);
+}
+
+export const translator = (): Translator => {
+  if (extraLayers.size === 0) return bound ?? sourceTranslator;
+  if (cachedComposite && cachedComposite.bound === bound && cachedComposite.version === layerVersion) {
+    return cachedComposite.translator;
+  }
+  let latestLayer: Translator | null = null;
+  for (const layer of extraLayers.values()) latestLayer = layer;
+  const primary = bound ?? latestLayer ?? sourceTranslator;
+  const composite: Translator = {
+    language: primary.language,
+    hash: `${primary.hash}:L${layerVersion}`,
+    has(id) {
+      if (bound?.has?.(id)) return true;
+      for (const layer of extraLayers.values()) {
+        if (layer.has?.(id)) return true;
+      }
+      return false;
+    },
+    t: resolveCompositeTranslation,
+  };
+  compositeTranslators.add(composite);
+  cachedComposite = { bound, version: layerVersion, translator: composite };
+  return composite;
+};
+export const t = (id: string, params?: Params): string => resolveCompositeTranslation(id, params);
+export const currentLanguage = (): string => translator().language;
 
 export function onTextChange(listener: () => void): () => void {
   listeners.add(listener);
@@ -352,13 +431,25 @@ export interface TextSource {
   bindFull?(): void;
 }
 
+export const SHARED_CORE_TEXT_SOURCE = Symbol.for("paseo.projectNotes.sharedCoreTextSource");
+
+function isSharedCoreTextSource(source: TextSource | undefined): boolean {
+  return Boolean(source && (source as unknown as Record<symbol, unknown>)[SHARED_CORE_TEXT_SOURCE]);
+}
+
 let textSource: TextSource | null = null;
 let stopFollowingText: (() => void) | null = null;
 
 export function followText(source: TextSource | undefined): () => void {
+  if (!source) {
+    stopFollowingText?.();
+    stopFollowingText = null;
+    return () => {};
+  }
+  // When a lazy chunk shares `@pn/core/i18n` with its host, `currentTextSource()` already reads this exact singleton.
+  if (isSharedCoreTextSource(source)) return () => {};
   stopFollowingText?.();
   stopFollowingText = null;
-  if (!source) return () => {};
   textSource = source;
   bindTranslator(source.translator());
   const unsubscribe = source.subscribe(() => bindTranslator(source.translator()));
@@ -371,6 +462,7 @@ export function followText(source: TextSource | undefined): () => void {
 }
 
 export function setTextSource(source: TextSource): void {
+  if (isSharedCoreTextSource(source)) return;
   textSource = source;
 }
 

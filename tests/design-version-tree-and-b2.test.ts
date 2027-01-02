@@ -620,16 +620,16 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       // Ghost DB design_records row pointing to a non-existent disk directory MUST report fail, and read-only doctor never mutates DB rows.
       const rwDb = openUnifiedDb(dataRoot, env);
       rwDb.prepare(
-        "INSERT INTO design_records (id, design_key, slug, pool_id, updated_at) VALUES ('dsn-ghost/missing', 'dsn-ghost', 'missing', 'pool:unmigrated', ?)",
+        "INSERT INTO design_records (id, design_key, slug, dismissed_needs_you_at, updated_at) VALUES ('dsn-ghost/missing', 'dsn-ghost', 'missing', '2026-12-30T00:00:00.000Z', ?)",
       ).run("2026-12-30T00:00:00.000Z");
       const doctorAfterGhost = runDataDoctor(env);
       expect(doctorAfterGhost.checks.find(c => c.id === "design-disk-consistency")?.status).toBe("fail");
       expect(doctorAfterGhost.passed).toBe(false);
       // Confirm read-only doctor did NOT run write migrations or alter the DB row
       const stillPresent = rwDb
-        .prepare("SELECT pool_id FROM design_records WHERE id = 'dsn-ghost/missing'")
-        .get() as { pool_id: string | null } | undefined;
-      expect(stillPresent?.pool_id).toBe("pool:unmigrated");
+        .prepare("SELECT dismissed_needs_you_at FROM design_records WHERE id = 'dsn-ghost/missing'")
+        .get() as { dismissed_needs_you_at: string | null } | undefined;
+      expect(stillPresent?.dismissed_needs_you_at).toBe("2026-12-30T00:00:00.000Z");
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;
@@ -699,8 +699,8 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       expect(userSwitched.workflow.stateHistory?.at(-1)).toMatchObject({ from: "approved", to: "drafting", actor: "user" });
       expect((await readWorkflowFromDir(dir)).state).toBe("drafting");
       const dbAfterSwitch = openUnifiedDb(dataRoot, env);
-      const rawSwitchRow = dbAfterSwitch.prepare("SELECT workflow_state FROM design_records WHERE id = ?").get(ref) as { workflow_state: string | null } | undefined;
-      expect(rawSwitchRow?.workflow_state ?? null).toBeNull();
+      const colsAfterSwitch = (dbAfterSwitch.prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+      expect(colsAfterSwitch).not.toContain("workflow_state");
 
       // Approve again, then user fork -> drafting also updates workflow.json stateHistory without mirroring to DB!
       await workflowSvc.updateMeta({ key: created.key, slug: created.slug, lifecycleState: "approved" });
@@ -820,9 +820,8 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       );
       await resolveDecision(dir, created.slug, { decisionId: "d-reopen1", chosenOptionId: "stripe" }, "2026-12-30T00:01:00.000Z", created.key, env);
       await saveVersionNode(dir, { approved: true, env, designKey: created.key, slug: created.slug });
-      await reconcileDesignWorkflow(dir, created.slug, { targetState: "implementing", actor: "reconciler", reason: "Coding started" }, "2026-12-30T00:02:00.000Z", created.key, env);
 
-      // Reopen while in `implementing` -> MUST set userLockedState = true AND mark decision.actor = "user"
+      // Reopen while in `approved` -> MUST set userLockedState = true AND mark decision.actor = "user"
       const reopened = await reopenDecision(dir, created.slug, "d-reopen1", "2026-12-30T00:03:00.000Z", created.key, env);
       expect(reopened.workflow.userLockedState).toBe(true);
       expect(reopened.decision).toMatchObject({ status: "open", actor: "user" });
@@ -832,9 +831,9 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         dir,
         created.slug,
         {
-          targetState: "delivered",
           actor: "reconciler",
           reason: "Task done",
+          delivery: { summary: "Task done" },
           convergeRemainingOpen: true,
           force: true,
         },
@@ -1019,15 +1018,13 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       });
       expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(poolId);
 
-      // Moving task to pool2 updates entity_links(design_project) atomically without ghost-writing design_records.pool_id!
+      // Moving task to pool2 updates entity_links(design_project) atomically; design_records has zero retired columns!
       await admin.mutateTask({ action: "update", id: linkedTask.task!.id, projectId: pool2Id });
       expect((await links.snapshotIndex()).projectByDesign.get(dSyncRef)).toBe(pool2Id);
-      const rawSyncRow = openUnifiedDb(dataRoot, env)
-        .prepare("SELECT pool_id, note_id, workflow_state FROM design_records WHERE id = ?")
-        .get(dSyncRef) as { pool_id: string | null; note_id: string | null; workflow_state: string | null } | undefined;
-      expect(rawSyncRow?.pool_id ?? null).toBeNull();
-      expect(rawSyncRow?.note_id ?? null).toBeNull();
-      expect(rawSyncRow?.workflow_state ?? null).toBeNull();
+      const syncCols = (openUnifiedDb(dataRoot, env).prepare("PRAGMA table_info(design_records)").all() as Array<{ name: string }>).map(c => c.name);
+      expect(syncCols).not.toContain("pool_id");
+      expect(syncCols).not.toContain("note_id");
+      expect(syncCols).not.toContain("workflow_state");
 
       // SpaceBindingService sync_space_to_task aligns entity_links(design_project)!
       const dSpaceSync = await createBlankDesignInLibrary({ title: "Space Sync Design", archetype: "ui" }, { env, links });
@@ -1040,10 +1037,10 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       await admin.mutateLink({ action: "unlink", relation: "design_project", fromType: "design", fromId: dSpaceRef });
       expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBeUndefined();
 
-      // A-P1-4b: runDataDoctor catches all 4 SSOT drift classes cleanly (9/9 pass when clean)
+      // A-P1-4b + Pillar C: runDataDoctor catches all SSOT & schema drift classes cleanly (11/11 pass when clean)
       const cleanDoctor = runDataDoctor(env);
       expect(cleanDoctor.passed).toBe(true);
-      expect(cleanDoctor.summary).toEqual({ pass: 9, warn: 0, fail: 0 });
+      expect(cleanDoctor.summary).toEqual({ pass: 11, warn: 0, fail: 0 });
 
       const db = openUnifiedDb(dataRoot, env);
       // 1) Invalid disk workflow.json schema (SSOT check)
@@ -2329,11 +2326,11 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         },
         { paseo: {} },
       )) as Record<string, unknown>;
-      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("drafting");
       expect(reasons.splice(0)).toEqual(["design"]);
       expect("workflowChanged" in editRes1).toBe(false);
 
-      // Second edit while already revising -> no workflow transition -> "design:tweak".
+      // Second edit while already in revision draft -> no workflow transition -> "design:tweak".
       await handlers.get(editText.name)!(
         {
           workspaceId: wsId,
@@ -2360,7 +2357,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         { workspaceId: wsId, slug: created.slug, values: {} },
         { paseo: {} },
       )) as Record<string, unknown>;
-      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("drafting");
       expect(reasons.splice(0)).toEqual(["design"]);
       expect("workflowChanged" in tweakRes1).toBe(false);
 
@@ -2391,7 +2388,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         },
         { paseo: {} },
       )) as Record<string, unknown>;
-      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("drafting");
       expect(reasons.splice(0)).toEqual(["design"]);
       expect("workflowChanged" in moveRes).toBe(false);
 
@@ -2459,7 +2456,7 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       expect(sawBackupDirDuringWrite).toBe(true);
       expect(await readFile(dBoardFile, "utf8")).toBe(wipHtml);
       expect(await readFile(path.join(dDir, "wip-extra.html"), "utf8")).toBe("<!doctype html><p>extra</p>");
-      expect((await readWorkflowFromDir(dDir)).state).toBe("revising");
+      expect((await readWorkflowFromDir(dDir)).state).toBe("drafting");
       expect((await readdir(dDir)).some((name) => name.startsWith(".checkout-backup-"))).toBe(false);
 
       // 4. P1 #4: addArtboard & renameLibraryDesign share withDesignDirLock without reentrant deadlock.
@@ -2482,12 +2479,14 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         dLock.key,
         env,
       );
-      expect((await readWorkflowFromDir(dLock.directory)).state).toBe("revising");
+      expect((await readWorkflowFromDir(dLock.directory)).state).toBe("drafting");
+      expect((await readWorkflowFromDir(dLock.directory)).activeBaseline).toBe("v1.0");
       const renamed = await renameLibraryDesign(dLock.key, dLock.slug, "Unified Lock Renamed", env);
       expect(renamed.title).toBe("Unified Lock Renamed");
 
       // 5. P1 #5: loadLocaleFromDisk opens SQLite read-only without running DDL/migrations.
       const rwDb = openUnifiedDb(dataRoot, env);
+      rwDb.exec("ALTER TABLE design_records ADD COLUMN pool_id TEXT");
       rwDb.prepare(
         "INSERT OR REPLACE INTO design_records (id, design_key, slug, pool_id, updated_at) VALUES ('dsn-ro/probe', 'dsn-ro', 'probe', 'pool:untouched', ?)",
       ).run("2027-01-02T00:00:00.000Z");
@@ -2496,6 +2495,9 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
         .prepare("SELECT pool_id FROM design_records WHERE id = 'dsn-ro/probe'")
         .get() as { pool_id: string | null } | undefined;
       expect(rowAfterLocale?.pool_id).toBe("pool:untouched");
+      // Also verify read-only doctor flags the injected retired column without migrating it.
+      const doctorWithRetired = runDataDoctor(env);
+      expect(doctorWithRetired.checks.find(c => c.id === "design-records-schema-clean")?.status).toBe("fail");
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

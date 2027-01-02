@@ -10,8 +10,7 @@ import { VerificationGuard } from "./reconciler/verification";
 export { PlanApplier } from "./reconciler/applier";
 export {
   DeterministicRules, createDefaultStockReconcileRules, createDefaultWorkspaceReconcileRules,
-  designDeliveryConvergenceRule, designImplementingSyncRule, designOpenDecisionConvergenceRule,
-  runReconcilePipeline, taskDeliveredCompletionRule, workspaceActiveCodingTaskRule, workspaceApprovedDesignImplementingRule,
+  runReconcilePipeline, workspaceActiveCodingTaskRule,
   type ReconcileAction, type ReconcileRule, type StockReconcileContext, type WorkspaceReconcileContext,
 } from "./reconciler/deterministic";
 export { EvidenceCollector, defaultProbeGit } from "./reconciler/evidence";

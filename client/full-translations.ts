@@ -97,7 +97,7 @@ import {
 } from "../shared/locales/kit/zh-CN.json";
 import { sdkExport } from "./boot-translations";
 import { createSdkTranslator } from "./i18n-client";
-import { bindTranslator, createTranslator, setTextSource, type Catalog, type TextSource } from "../shared/i18n";
+import { createTranslator, registerTranslatorLayer, setTextSource, type Catalog, type TextSource } from "../shared/i18n";
 
 /**
  * Client-only translation catalog bundled into lazy UI chunks.
@@ -210,32 +210,43 @@ export const fullTranslations: PluginTranslations<FullResource> | null =
     : null;
 
 let stopFollowingFullText: (() => void) | null = null;
+const CHUNK_TRANSLATOR_LAYER = Symbol("paseo.projectNotes.fullTranslations");
 
 /**
- * Binds the full catalog inside a lazy chunk directly to Paseo's native `client.i18n` (zero RPC round-trips),
- * staying synchronized whenever the resident stub's language changes without stacking subscriptions across reloads.
+ * Registers this lazy chunk's pruned `FULL_RESOURCES` as an additive translator layer on `@pn/core/i18n`
+ * (zero RPC round-trips), staying synchronized whenever the resident stub's language changes without
+ * overwriting sibling chunks' pruned catalogs.
  */
 export function followFullText(paseoI18n: PluginI18n | undefined, source: TextSource | undefined): () => void {
   stopFollowingFullText?.();
   stopFollowingFullText = null;
   if (source) setTextSource(source);
+  let unregisterLayer: (() => void) | null = null;
   const apply = () => {
     const locale = paseoI18n?.locale || source?.translator().language || "zh-CN";
     if (paseoI18n && fullTranslations) {
-      bindTranslator(createSdkTranslator(paseoI18n, fullTranslations, FULL_RESOURCES));
+      unregisterLayer = registerTranslatorLayer(
+        CHUNK_TRANSLATOR_LAYER,
+        createSdkTranslator(paseoI18n, fullTranslations, FULL_RESOURCES),
+      );
       return;
     }
     const isEn = locale.toLowerCase().startsWith("en");
     const layers: Catalog[] = isEn
       ? [FULL_RESOURCES.en as unknown as Catalog]
       : [FULL_RESOURCES["zh-CN"] as unknown as Catalog, FULL_RESOURCES.en as unknown as Catalog];
-    bindTranslator(createTranslator(isEn ? "en" : "zh-CN", layers));
+    unregisterLayer = registerTranslatorLayer(
+      CHUNK_TRANSLATOR_LAYER,
+      createTranslator(isEn ? "en" : "zh-CN", layers),
+    );
   };
   apply();
   const unsubscribe = source?.subscribe(apply);
   const stop = () => {
     if (stopFollowingFullText === stop) stopFollowingFullText = null;
     unsubscribe?.();
+    unregisterLayer?.();
+    unregisterLayer = null;
   };
   stopFollowingFullText = stop;
   return stop;

@@ -5,64 +5,25 @@ import {
 } from "./display-labels";
 import { escapeHtml, safeJsonForScript } from "./html-utils";
 import { renderDesignShareHtml } from "./design-share-html";
-import type { ExportSnapshot, ReportDesign, ReportLaunch, ReportNote, ReportScope, ReportSpacePage } from "./report-schema";
+import {
+  isSafeRelativeFile,
+  type ExportSnapshot,
+  type ReportDesign,
+  type ReportLaunch,
+  type ReportNote,
+  type ReportScope,
+  type ReportSpacePage,
+} from "./report-schema";
 
 export { escapeHtml, safeJsonForScript };
 export * from "./report-schema";
 
 /**
- * Report HTML renderers and path sanitizers shared by the export builder, the static viewer and the CLI.
- * Client chunks import pure schemas and URL helpers from `./report-schema` to avoid bundling HTML renderers.
+ * Report HTML renderers shared by the export builder, the static viewer and the CLI.
+ * Client chunks and hot server paths import pure schemas, path sanitizers, and URL helpers from `./report-schema`
+ * to avoid bundling HTML renderers (`design-share-html.ts` / `marked`).
  * Nothing here may reference a remote resource: exported pages must open offline.
  */
-
-/** Replacement written wherever a machine-local absolute path is found. */
-export const LOCAL_PATH_PLACEHOLDER = "<local-path>";
-
-function escapeRegExp(text: string): string {
-  return text.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
-}
-
-const PATH_TAIL = `[^\\s"'<>\`()\\[\\]{}]*`;
-const STRIP_ABSOLUTE = /(?<![\w.:/-])(?:\/(?:Users|home|private|var|tmp|opt|Volumes|mnt|srv)\/[^\s"'`<>()[\]{}]+|[A-Za-z]:\\[^\s"'`<>()[\]{}]+)/g;
-const STRIP_FILE_URL = /file:\/\/\/[^\s"'`<>()[\]{}]+/gi;
-const STRIP_HOME = /(?<![\w])~\/[^\s"'`<>()[\]{}]+/g;
-
-/**
- * Replaces machine-local absolute paths with `<local-path>`. Known roots are matched whole (so a path under the
- * home folder becomes one placeholder); the generic pass covers other Unix/macOS and Windows paths.
- */
-export function sanitizeLocalPaths<T>(value: T, roots: readonly string[] = []): T {
-  const known = [...new Set(roots.map(root => root.trim()).filter(root => root.length > 1 && root !== "/"))]
-    .sort((a, b) => b.length - a.length);
-  const patterns = known.map(root => new RegExp(`${escapeRegExp(root)}(?![A-Za-z0-9._-])(?:[/\\\\]${PATH_TAIL})?`, "g"));
-  const clean = (text: string): string => {
-    let result = text;
-    for (const pattern of patterns) result = result.replace(pattern, LOCAL_PATH_PLACEHOLDER);
-    return result
-      .replace(STRIP_FILE_URL, LOCAL_PATH_PLACEHOLDER)
-      .replace(STRIP_HOME, LOCAL_PATH_PLACEHOLDER)
-      .replace(STRIP_ABSOLUTE, LOCAL_PATH_PLACEHOLDER);
-  };
-  const walk = (input: unknown): unknown => {
-    if (typeof input === "string") return clean(input);
-    if (Array.isArray(input)) return input.map(walk);
-    if (input && typeof input === "object") {
-      const output: Record<string, unknown> = {};
-      for (const [key, item] of Object.entries(input as Record<string, unknown>)) output[key] = walk(item);
-      return output;
-    }
-    return input;
-  };
-  return walk(value) as T;
-}
-
-/** An artboard file is a relative path inside its design folder; refuse anything that could climb out. */
-export function isSafeRelativeFile(file: string): boolean {
-  if (!file || file.startsWith("/") || file.includes("\\") || file.includes("\0")) return false;
-  const segments = file.split("/");
-  return segments.every(segment => segment.length > 0 && segment !== "." && segment !== "..");
-}
 
 function encodePath(file: string): string {
   return file.split("/").map(segment => encodeURIComponent(segment)).join("/");
