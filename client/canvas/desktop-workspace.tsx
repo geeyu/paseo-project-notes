@@ -214,6 +214,7 @@ export function DesktopWorkspace({
   const [editBoardDraft, setEditBoardDraft] = useState<{ id: string; title: string; width: string } | null>(null);
   const [deleteBoardTarget, setDeleteBoardTarget] = useState<Pick<ArtboardView, "id" | "title"> | null>(null);
   const [metaLinksOpen, setMetaLinksOpen] = useState(false);
+  const [metaLinksBusy, setMetaLinksBusy] = useState(false);
   const [metaOverride, setMetaOverride] = useState<DesktopMetaLinksSavedPayload | null>(null);
   const [archivedOverride, setArchivedOverride] = useState<boolean | null>(null);
   const [pendingCommentFocus, setPendingCommentFocus] = useState<string | null>(null);
@@ -234,6 +235,7 @@ export function DesktopWorkspace({
     setEditBoardDraft(null);
     setDeleteBoardTarget(null);
     setMetaLinksOpen(false);
+    setMetaLinksBusy(false);
     setMetaOverride(null);
     setArchivedOverride(null);
     setBaselineVersion(null);
@@ -518,11 +520,11 @@ export function DesktopWorkspace({
     if (editContentTarget) { if (actionBusy !== "save-artboard-content") setEditContentTarget(null); return true; }
     if (editBoardDraft) { if (actionBusy !== "update-artboard") setEditBoardDraft(null); return true; }
     if (addArtboardOpen) { if (actionBusy !== "add-artboard") setAddArtboardOpen(false); return true; }
-    if (metaLinksOpen) { setMetaLinksOpen(false); return true; }
+    if (metaLinksOpen) { if (!metaLinksBusy) setMetaLinksOpen(false); return true; }
     if (baselineMenuOpen || moreOpen) { closeMenus(); return true; }
     if (commandPaletteOpen) { setCommandPaletteOpen(false); return true; }
     return false;
-  }, [actionBusy, addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, editContentTarget, metaLinksOpen, moreOpen]);
+  }, [actionBusy, addArtboardOpen, baselineMenuOpen, cancelConfirm, closeMenus, commandPaletteOpen, confirm, deleteBoardTarget, editBoardDraft, editContentTarget, metaLinksBusy, metaLinksOpen, moreOpen]);
 
   const handleCanvasActiveArtboardChange = useCallback((artboardId: string) => {
     focusedSelectionRef.current = `${workspaceId}:${entry.slug}:${artboardId}:${boardFocusSeqRef.current}`;
@@ -793,9 +795,12 @@ export function DesktopWorkspace({
     });
   }, [effectiveCallRpc, entry.slug, workspaceId]);
 
+  const saveArtboardLockRef = useRef(false);
   const handleSaveArtboardContent = useCallback(async (input: SaveArtboardContentPayload) => {
     if (!entry.slug) return;
+    if (saveArtboardLockRef.current) return;
     if (actionBusy) throw new Error(t("actionBusyHint"));
+    saveArtboardLockRef.current = true;
     setActionBusy("save-artboard-content");
     setActionError(null);
     try {
@@ -812,6 +817,7 @@ export function DesktopWorkspace({
       toast?.show(okMsg, { variant: "success" });
       setEditContentTarget(null);
     } finally {
+      saveArtboardLockRef.current = false;
       setActionBusy(null);
     }
   }, [actionBusy, canvasHandleRef, effectiveCallRpc, entry.slug, queryClient, resolvedHostId, session, setActionBusy, setActionError, setNotice, t, toast, workspaceId]);
@@ -1531,6 +1537,7 @@ export function DesktopWorkspace({
             currentPoolId={metaInfo.poolId}
             currentTaskIds={metaInfo.taskIds}
             callRpc={callRpc}
+            onBusyChange={setMetaLinksBusy}
             onClose={() => setMetaLinksOpen(false)}
             onSaved={(saved) => setMetaOverride(saved)}
           />

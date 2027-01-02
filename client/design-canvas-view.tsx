@@ -94,7 +94,7 @@ interface DesignCanvasSlotsRegistry {
   version: number;
   generation: number;
   slots: Record<DesignChunkVariant, DesignChunkSlot>;
-  prefetch?: (compact: boolean | undefined, callRpc: CallRpc) => void;
+  prefetch?: ((compact: boolean | undefined, callRpc: CallRpc) => void) | null;
   cleanupRegisteredFor?: object | null;
   unregisterCleanup?: (() => void) | null;
 }
@@ -116,6 +116,7 @@ function peekSlotsRegistry(): DesignCanvasSlotsRegistry | null {
 
 function clearDesignCanvasViewSlots(registry: DesignCanvasSlotsRegistry): void {
   registry.generation += 1;
+  registry.prefetch = null;
   for (const variant of ["desktop", "mobile"] as const) {
     const slot = registry.slots[variant];
     if (slot.textHash) deleteCachedChunkText(slot.textHash);

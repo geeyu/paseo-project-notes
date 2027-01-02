@@ -229,6 +229,7 @@ export interface DesktopMetaLinksModalProps {
   currentPoolId: string | null;
   currentTaskIds: readonly string[];
   callRpc: CallRpc;
+  onBusyChange?: (busy: boolean) => void;
   onClose(): void;
   onSaved(payload: DesktopMetaLinksSavedPayload): void;
 }
@@ -250,7 +251,7 @@ function extractActiveTasks(dashboard: unknown): BoardItem[] {
 
 /** Modal inside the design canvas for managing project ownership (`poolId`) and M:N linked tasks (`taskIds[]`). */
 export function DesktopMetaLinksModal({
-  theme, t, hostId, designKey, slug, open, currentPoolId, currentTaskIds, callRpc, onClose, onSaved,
+  theme, t, hostId, designKey, slug, open, currentPoolId, currentTaskIds, callRpc, onBusyChange, onClose, onSaved,
 }: DesktopMetaLinksModalProps) {
   const queryClient = usePluginQueryClient();
   const toast = useToast();
@@ -262,6 +263,11 @@ export function DesktopMetaLinksModal({
   const [draftPoolId, setDraftPoolId] = useState<string | null>(currentPoolId);
   const [draftTaskIds, setDraftTaskIds] = useState<string[]>([...currentTaskIds]);
   const [taskQuery, setTaskQuery] = useState("");
+
+  useEffect(() => {
+    onBusyChange?.(open && saving);
+    return () => { onBusyChange?.(false); };
+  }, [open, saving, onBusyChange]);
 
   useEffect(() => {
     if (!open) return;

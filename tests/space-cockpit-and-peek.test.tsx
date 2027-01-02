@@ -2077,7 +2077,7 @@ describe("Slice B real-time invalidation, cockpit design freshness, popover rena
 
     const listCalls = harness.rpcCalls.filter(call => call.name === "project-notes.design-library.list");
     expect(listCalls).toHaveLength(1);
-    expect(listCalls[0]!.input).toEqual({});
+    expect(listCalls[0]!.input).toEqual({ filter: "designs", includeComments: false });
 
     const metaCalls = harness.rpcCalls.filter(call => call.name === "project-notes.design-library.update-meta");
     expect(metaCalls).toHaveLength(2);
@@ -2237,5 +2237,83 @@ describe("Slice B real-time invalidation, cockpit design freshness, popover rena
       && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.id === ID_CHILD
       && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.fields.parentId === ID_SIBLING,
     )).toBe(true);
+  });
+
+  it("TaskCreateSheet blocks same-tick double-click on handleSave via synchronous submittingRef and releases the lock on retry", async () => {
+    const CREATED_ID = "00000000-0000-4000-8000-000000000301";
+    const poolsForSheet = POOLS.map((pool, order) => ({ ...pool, order }));
+    let resolveWrite!: (value: unknown) => void;
+    let rejectWrite!: (reason: Error) => void;
+    harness.rpcCalls.length = 0;
+    harness.rpcHandler = async (contract) => {
+      if (contract.name === "project-notes.launch-options") return { projects: [], project: null, providers: [], agents: [] };
+      if (contract.name === "project-notes.write") {
+        return new Promise((resolve, reject) => {
+          resolveWrite = resolve;
+          rejectWrite = reject;
+        });
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const onCreated = vi.fn();
+    const onClose = vi.fn();
+    const tree = track(mountWithQuery(createElement(TaskCreateSheet, {
+      open: true,
+      onClose,
+      theme,
+      hostId: "host-create-double-click",
+      compact: false,
+      pools: poolsForSheet,
+      repos: [{ id: "repo-1", name: "paseo-project-notes" }],
+      mode: "create",
+      initialDraft: {
+        title: "防双击并发新建任务",
+        body: "测试正文",
+        poolId: "pool-core",
+        repoId: "repo-1",
+      },
+      onCreated,
+    })));
+    await flush();
+
+    // Fire two synchronous clicks in the same tick before React flushes `busy`.
+    const createBtn = tree.root.findAll(node => String(node.type) === "Pressable" && node.props.accessibilityLabel === "创建").at(-1)!;
+    await act(async () => {
+      createBtn.props.onPress();
+      createBtn.props.onPress();
+      await Promise.resolve();
+    });
+    await flush(6);
+
+    const firstWrites = harness.rpcCalls.filter(call => call.name === "project-notes.write");
+    expect(firstWrites).toHaveLength(1);
+    expect((firstWrites[0]!.input as { operation?: { type?: string } }).operation?.type).toBe("create");
+
+    // Failure resets submittingRef so the user can retry cleanly (still guarded against same-tick double-click).
+    await act(async () => {
+      rejectWrite(new Error("网络超时"));
+      await Promise.resolve();
+    });
+    await flush(6);
+    expect(onCreated).not.toHaveBeenCalled();
+
+    const retryBtn = tree.root.findAll(node => String(node.type) === "Pressable" && node.props.accessibilityLabel === "创建").at(-1)!;
+    await act(async () => {
+      retryBtn.props.onPress();
+      retryBtn.props.onPress();
+      await Promise.resolve();
+    });
+    await flush(6);
+
+    expect(harness.rpcCalls.filter(call => call.name === "project-notes.write")).toHaveLength(2);
+
+    await act(async () => {
+      resolveWrite({ board: { projectId: "__inbox__", revision: 21, items: [] }, itemId: CREATED_ID, replayed: false });
+      await Promise.resolve();
+    });
+    await flush(8);
+    expect(onCreated).toHaveBeenCalledWith({ itemId: CREATED_ID, projectId: "__inbox__" });
+    expect(onClose).toHaveBeenCalledTimes(1);
   });
 });

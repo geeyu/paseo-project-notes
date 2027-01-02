@@ -2,7 +2,7 @@ import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, type ComponentType, type ReactNode } from "react";
 import * as RN from "react-native";
-import { Pressable, Text, TextInput, View } from "react-native";
+import { Pressable, Text, TextInput, View, type ViewStyle } from "react-native";
 import type { DesignView } from "../../shared/canvas/rpc";
 import {
   changeMarkKey,
@@ -13,6 +13,16 @@ import {
 import { backdropColor, fontSize, radius, space, toneColor } from "../kit";
 import { isIos } from "../platform/capabilities";
 import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
+import { createCanvasStyles } from "./shared-views";
+
+const FILL: ViewStyle = { position: "absolute", top: 0, right: 0, bottom: 0, left: 0 };
+const BOX_FILL: ViewStyle = { ...FILL, pointerEvents: "box-none" };
+const overlayStyles = createCanvasStyles({
+  root: BOX_FILL,
+  center: { ...BOX_FILL, alignItems: "center", justifyContent: "center", padding: space.md },
+  top: { ...BOX_FILL, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 },
+  sheet: { ...BOX_FILL, justifyContent: "flex-end" },
+});
 
 function resolveKeyboardAvoidingView(): ComponentType<Record<string, unknown>> {
   try {
@@ -89,24 +99,18 @@ export function MobileOverlay({
   const PositionContainer = useKav ? AvoidView : View;
   const kavProps = useKav && AvoidView !== View ? { behavior: isIos() ? ("padding" as const) : undefined } : {};
   return (
-    <View style={{ pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, zIndex }}>
+    <View style={[overlayStyles.root, { zIndex }]}>
       <Pressable
         testID="mobile-overlay-backdrop"
         accessibilityRole="button"
         accessibilityLabel={resolvedBackdropLabel}
         onPress={dismiss}
-        style={{ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: backdropColor(theme) }}
+        style={{ ...FILL, backgroundColor: backdropColor(theme) }}
       />
       <PositionContainer
         {...kavProps}
         testID={`mobile-overlay-${placement}`}
-        style={
-          placement === "center"
-            ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "center", padding: space.md }
-            : placement === "top"
-              ? { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, alignItems: "center", justifyContent: "flex-start", paddingTop: 52, paddingHorizontal: 14 }
-              : { pointerEvents: "box-none", position: "absolute", top: 0, right: 0, bottom: 0, left: 0, justifyContent: "flex-end" }
-        }
+        style={overlayStyles[placement]}
       >
         <View
           style={{

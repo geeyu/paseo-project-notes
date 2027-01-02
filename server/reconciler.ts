@@ -85,7 +85,11 @@ export class StateReconciler {
 
   private mergePendingInput(prev: WorkspaceReconcileInput, next: WorkspaceReconcileInput): WorkspaceReconcileInput {
     const isManual = prev.trigger === "manual" || next.trigger === "manual";
-    return {
+    const mergedAllowAutoLlm =
+      prev.allowAutoLlm !== undefined || next.allowAutoLlm !== undefined
+        ? Boolean(prev.allowAutoLlm || next.allowAutoLlm)
+        : undefined;
+    const merged: WorkspaceReconcileInput = {
       ...prev,
       ...next,
       workspaceId: next.workspaceId,
@@ -93,9 +97,14 @@ export class StateReconciler {
       ...(next.turnId !== undefined ? { turnId: next.turnId } : prev.turnId !== undefined ? { turnId: prev.turnId } : {}),
       ...(next.paseo !== undefined ? { paseo: next.paseo } : prev.paseo !== undefined ? { paseo: prev.paseo } : {}),
       ...(isManual ? { trigger: "manual" } : next.trigger !== undefined ? { trigger: next.trigger } : prev.trigger !== undefined ? { trigger: prev.trigger } : {}),
-      allowAutoLlm: Boolean(prev.allowAutoLlm || next.allowAutoLlm),
       dryRun: false,
     };
+    if (mergedAllowAutoLlm !== undefined) {
+      merged.allowAutoLlm = mergedAllowAutoLlm;
+    } else {
+      delete merged.allowAutoLlm;
+    }
+    return merged;
   }
 
   /** Reconciles one active Space against real git diff, conversation turns, and linked Tasks/Designs. */

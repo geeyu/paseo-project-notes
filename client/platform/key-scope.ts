@@ -19,6 +19,7 @@ export interface KeyScopeEvent {
   ctrlKey: boolean;
   altKey: boolean;
   shiftKey: boolean;
+  isComposing: boolean;
   targetIsEditable: boolean;
   preventDefault(): void;
   stopPropagation(): void;
@@ -166,6 +167,9 @@ function hasVisibleSelectorMatch(selector: string): boolean {
 
 function dispatchKeydown(rawEvent: KeyboardEvent): void {
   if (rawEvent.defaultPrevented) return;
+  const key = rawEvent.key ?? "";
+  const isComposing = Boolean(rawEvent.isComposing || rawEvent.keyCode === 229);
+  if (isComposing && key !== "Escape") return;
   // Let Paseo host-level overlays inside #overlay-root (Command Center, host Modals/menus) handle keys first.
   if (hasVisibleSelectorMatch(HOST_OVERLAY_ROOT_SELECTOR)) return;
 
@@ -179,12 +183,13 @@ function dispatchKeydown(rawEvent: KeyboardEvent): void {
     || Boolean(activeEl && activeEl !== rawEvent.target && isInteractiveNode(activeEl));
 
   const scopeEvent: KeyScopeEvent = {
-    key: rawEvent.key ?? "",
+    key,
     code: rawEvent.code ?? "",
     metaKey: Boolean(rawEvent.metaKey),
     ctrlKey: Boolean(rawEvent.ctrlKey),
     altKey: Boolean(rawEvent.altKey),
     shiftKey: Boolean(rawEvent.shiftKey),
+    isComposing,
     targetIsEditable,
     repeat: Boolean(rawEvent.repeat),
     targetIsInteractive,

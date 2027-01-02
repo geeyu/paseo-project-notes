@@ -4,7 +4,13 @@ import { mkdir, mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import { DatabaseSync } from "node:sqlite";
+import { QueryClient } from "@tanstack/react-query";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
+import {
+  invalidateProjectNotesQueries,
+  invalidationOptionsForReasons,
+  queryKeys,
+} from "../client/queries/keys";
 import { INBOX_PROJECT_ID, type BoardItem, type BoardSnapshot } from "../shared/schema";
 import { buildAdminSchemaPayload, pmTaskInputSchema } from "../shared/admin-contract";
 import { WORKSPACE_META_KEYS } from "../shared/space-checklist-schema";
@@ -1029,16 +1035,82 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
     }
   });
 
-  it("[P0-5a] slims pm_task JSON Schema to <= 5 KB via $defs while preserving 5-level nested children[] validation", () => {
+  it("[P0-5a + Wave 3 P1 #3] keeps pm_task JSON Schema acyclic (zero cyclic $ref, no nested maxItems) and <= 7_200 B while preserving 5-level nested children[] validation", () => {
     const payload = buildAdminSchemaPayload("paseo-project-notes", "0.24.0");
     const pmTaskSpec = payload.agentTools.find(tool => tool.name === "pm_task")!;
-    const pmTaskBytes = Buffer.byteLength(JSON.stringify(pmTaskSpec.inputJsonSchema), "utf8");
+    const pmTaskSchema = pmTaskSpec.inputJsonSchema;
+    const pmTaskJson = JSON.stringify(pmTaskSchema);
+    const pmTaskBytes = Buffer.byteLength(pmTaskJson, "utf8");
     const allToolsBytes = Buffer.byteLength(JSON.stringify(payload.agentTools.map(t => t.inputJsonSchema)), "utf8");
 
     expect(pmTaskBytes).toBeLessThanOrEqual(7_200);
     expect(allToolsBytes).toBeLessThan(35_000);
 
-    // Full 5-level nested children[] (root -> L1 -> L2 -> L3 -> L4) with all fields & defaults stays 100% valid.
+    // Zero cyclic `$ref` across ALL 12 tool JSON schemas (direct or mutual) and no `#/$defs/PmTaskChild` self-ref.
+    const hasCyclicRef = (root: Record<string, unknown>): boolean => {
+      const defs = (root.$defs ?? root.definitions ?? {}) as Record<string, unknown>;
+      const walk = (node: unknown, activeDefs: Set<string>, activePtrs: Set<string>, ptr: string): boolean => {
+        if (Array.isArray(node)) {
+          return node.some((item, idx) => walk(item, activeDefs, activePtrs, `${ptr}/${idx}`));
+        }
+        if (!node || typeof node !== "object") return false;
+        const obj = node as Record<string, unknown>;
+        if (typeof obj.$ref === "string") {
+          const ref = obj.$ref;
+          if (ref === "#" || activePtrs.has(ref)) return true;
+          const defName = ref.startsWith("#/$defs/")
+            ? ref.slice("#/$defs/".length)
+            : ref.startsWith("#/definitions/")
+              ? ref.slice("#/definitions/".length)
+              : null;
+          if (defName) {
+            if (activeDefs.has(defName)) return true;
+            if (defName in defs) {
+              const nextDefs = new Set(activeDefs);
+              nextDefs.add(defName);
+              if (walk(defs[defName], nextDefs, activePtrs, `#/$defs/${defName}`)) return true;
+            }
+          }
+          return false;
+        }
+        const nextPtrs = new Set(activePtrs);
+        nextPtrs.add(ptr);
+        for (const [k, v] of Object.entries(obj)) {
+          if (ptr === "#" && (k === "$defs" || k === "definitions")) continue;
+          if (walk(v, activeDefs, nextPtrs, `${ptr}/${k}`)) return true;
+        }
+        return false;
+      };
+      return walk(root, new Set(), new Set(["#"]), "#");
+    };
+
+    for (const tool of payload.agentTools) {
+      expect(hasCyclicRef(tool.inputJsonSchema), `${tool.name} JSON Schema must be acyclic`).toBe(false);
+    }
+    expect(pmTaskJson).not.toContain("#/$defs/PmTaskChild");
+
+    // Non-cyclic shared `$defs` (TaskSnapshot, TaskIdRef) are preserved, and nested child `children` is acyclic without `maxItems`.
+    const defs = (pmTaskSchema.$defs ?? {}) as Record<string, unknown>;
+    expect(defs.TaskSnapshot).toBeDefined();
+    expect(defs.TaskIdRef).toBeDefined();
+    expect(defs.PmTaskChild).toBeUndefined();
+
+    const branches = (pmTaskSchema.oneOf ?? pmTaskSchema.anyOf ?? []) as Array<Record<string, unknown>>;
+    const createBranch = branches.find(
+      branch => ((branch.properties as Record<string, Record<string, unknown>> | undefined)?.action?.const) === "create",
+    );
+    expect(createBranch).toBeDefined();
+    const createChildren = (createBranch!.properties as Record<string, Record<string, unknown>>).children!;
+    const childItem = createChildren.items as Record<string, unknown>;
+    const nestedChildren = (childItem.properties as Record<string, Record<string, unknown>>).children!;
+    expect(nestedChildren).toMatchObject({
+      type: "array",
+      items: { type: "object" },
+    });
+    expect(nestedChildren.maxItems).toBeUndefined();
+    expect(JSON.stringify(nestedChildren)).not.toContain("$ref");
+
+    // Full 5-level nested children[] (root -> L1 -> L2 -> L3 -> L4) with all fields & defaults stays 100% valid at runtime.
     const parsed = pmTaskInputSchema.parse({
       action: "create",
       title: "Root",
@@ -1081,6 +1153,49 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
     expect(l1).toMatchObject({ title: "L1", status: "doing", workType: "bug", priority: "high", pinned: true, body: "" });
     expect(l4).toMatchObject({ title: "L4", body: "Deep leaf", status: "todo", workType: "requirement", priority: "normal", pinned: false });
     expect(l4?.snapshot).toMatchObject({ verified: "ok", completed: ["leaf done"] });
+  });
+
+  it("[Wave 3 P1 #2] invalidates designs, design, and canvas-design on design:comment while keeping design:tweak canvas-only", async () => {
+    const qc = new QueryClient();
+    const invalidateSpy = vi.spyOn(qc, "invalidateQueries");
+    try {
+      const commentOpts = invalidationOptionsForReasons(new Set(["design:comment"]));
+      expect(commentOpts).toMatchObject({
+        includeDesignComments: true,
+        includeDesigns: false,
+        includeDashboard: false,
+        includeSpaceInbox: false,
+        includeSpaceTotals: false,
+        includeTaskContext: false,
+      });
+
+      await invalidateProjectNotesQueries(qc, "host-c", commentOpts);
+      const commentKeys = invalidateSpy.mock.calls.map(call => call[0]?.queryKey);
+      expect(commentKeys).toEqual([
+        ["project-notes", "designs", "host-c"],
+        ["project-notes", "design", "host-c"],
+        ["project-notes", "canvas-design", "host-c"],
+      ]);
+      // Confirm prefix keys match gallery (`designs`), task design card (`design`), and canvas (`canvas-design`)
+      expect(queryKeys.designs("host-c").slice(0, 3)).toEqual(["project-notes", "designs", "host-c"]);
+      expect(queryKeys.designStatus("host-c", "t1").slice(0, 3)).toEqual(["project-notes", "design", "host-c"]);
+      expect(queryKeys.canvasDesign("host-c", "ws1", "slug").slice(0, 3)).toEqual(["project-notes", "canvas-design", "host-c"]);
+
+      // `design:tweak` remains strictly scoped to `canvas-design` only.
+      invalidateSpy.mockClear();
+      const tweakOpts = invalidationOptionsForReasons(new Set(["design:tweak"]));
+      expect(tweakOpts).toMatchObject({
+        includeCanvasDesignsOnly: true,
+        includeDesignComments: false,
+        includeDesigns: false,
+      });
+      await invalidateProjectNotesQueries(qc, "host-c", tweakOpts);
+      expect(invalidateSpy.mock.calls.map(call => call[0]?.queryKey)).toEqual([
+        ["project-notes", "canvas-design", "host-c"],
+      ]);
+    } finally {
+      qc.clear();
+    }
   });
 
   it("[Perf #1] preserves originRequestId, totals, and fine-grained reasons in workspaceStateEventSchema and emits taxonomy on PoolService mutations", async () => {

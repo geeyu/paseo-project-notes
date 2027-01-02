@@ -2567,4 +2567,122 @@ describe("Wave 1D: artboard raw-source fidelity, 2D focus sync, modal Escape iso
     expect(canvasZh.artboardNext).toBe("下一页");
     expect(canvasZh.mobileBranchPlaceholder).toBe("分支名，如 极简版 / 方案B");
   });
+
+  it("blocks Escape from closing DesktopMetaLinksModal while saving and deduplicates same-tick handleSaveArtboardContent double-clicks", async () => {
+    let rejectMetaSave!: (err: Error) => void;
+    let resolveContentSave!: (value: unknown) => void;
+    const contentSaveCalls: Array<Record<string, unknown>> = [];
+
+    host.handlers.set("project-notes.canvas.get_design", async () =>
+      makeView({ workflow: { ...workflowBase, state: "drafting", activeBaseline: null, baselines: [], decisions: [] } }),
+    );
+    host.handlers.set("project-notes.taxonomy.read", async () => ({
+      version: 1,
+      revision: 1,
+      pools: [{ id: "pool-core", name: "核心体验", color: "blue", order: 0, createdAt: "" }],
+      filters: [],
+    }));
+    host.handlers.set("project-notes.dashboard", async () => ({
+      unchanged: false,
+      boards: [{ projectId: "prj_x", revision: 1, items: [] }],
+    }));
+    host.handlers.set("project-notes.design-library.update-meta", async () => new Promise((_resolve, reject) => {
+      rejectMetaSave = reject;
+    }));
+    host.handlers.set(getArtboardSource.name, async () => ({
+      rawHtml: "<main><h1>初稿</h1></main>",
+      source: "src-lock-1",
+      isBlocksTemplate: false,
+    }));
+    host.handlers.set(saveArtboardContent.name, async (input) => {
+      contentSaveCalls.push(input as Record<string, unknown>);
+      return new Promise((resolve) => { resolveContentSave = resolve; });
+    });
+
+    const listeners = new Map<string, (event: Record<string, unknown>) => void>();
+    const previousWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        if (type === "keydown") listeners.set(type, handler);
+      },
+      removeEventListener: (type: string) => { listeners.delete(type); },
+    };
+    resetKeyScopes();
+    const outerCanvasClose = vi.fn();
+    const unregisterOuter = registerKeyScope(KEY_SCOPE_PRIORITY.MODAL, (event) => {
+      if (event.key !== "Escape") return false;
+      outerCanvasClose();
+      return true;
+    });
+    const dispatchEsc = async () => {
+      const handler = listeners.get("keydown")!;
+      await act(async () => { handler({ key: "Escape", preventDefault: vi.fn(), stopPropagation: vi.fn() }); });
+    };
+
+    try {
+      const client = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+      const renderer = await act(async () =>
+        create(canvasElement(client, entry, { initialArtboardId: "concept-map" }) as never, { createNodeMock: () => ({}) }),
+      );
+      await waitFor(() =>
+        host.mount !== null
+        && renderer.root.findAll(n => n.props?.testID === "artboard-edit-content-btn").length === 1,
+      );
+      const onTopEscape = (host.mount as { onTopEscape?: () => boolean } | null)?.onTopEscape;
+      expect(typeof onTopEscape).toBe("function");
+
+      // 1. Open DesktopMetaLinksModal from overview and start saving -> Escape must NOT close while busy.
+      await press(renderer, "00 总览与决策");
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "overview-edit-links-btn").length === 1);
+      await act(async () => { renderer.root.find(n => n.props?.testID === "overview-edit-links-btn").props.onPress(); });
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "meta-links-save-btn").length === 1);
+
+      await act(async () => { renderer.root.find(n => n.props?.testID === "meta-links-save-btn").props.onPress(); });
+      await waitFor(() => host.calls.some(c => c.name === "project-notes.design-library.update-meta"));
+
+      await dispatchEsc();
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-meta-links-modal")).toHaveLength(1);
+      let handled = false;
+      await act(async () => { handled = onTopEscape!(); });
+      expect(handled).toBe(true);
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-meta-links-modal")).toHaveLength(1);
+      expect(outerCanvasClose).not.toHaveBeenCalled();
+
+      // Once save settles (error keeps modal open, busy -> false), Escape closes cleanly.
+      await act(async () => { rejectMetaSave(new Error("保存失败")); });
+      await waitFor(() => renderer.root.find(n => n.props?.testID === "meta-links-save-btn").props.disabled === false);
+      await act(async () => { await Promise.resolve(); });
+      await act(async () => { handled = onTopEscape!(); });
+      expect(handled).toBe(true);
+      expect(renderer.root.findAll(n => n.props?.testID === "desktop-meta-links-modal")).toHaveLength(0);
+
+      // 2. Same-tick double-click on edit-content-submit fires ONLY 1 save_artboard_content RPC.
+      await press(renderer, "白板");
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "artboard-edit-content-btn").length === 1);
+      await act(async () => { renderer.root.find(n => n.props?.testID === "artboard-edit-content-btn").props.onPress(); });
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "edit-content-html-input").length === 1);
+
+      const submitBtn = renderer.root.find(n => n.props?.testID === "edit-content-submit");
+      await act(async () => {
+        submitBtn.props.onPress();
+        submitBtn.props.onPress();
+        await Promise.resolve();
+      });
+      await waitFor(() => contentSaveCalls.length === 1);
+      expect(contentSaveCalls).toHaveLength(1);
+      expect(host.calls.filter(c => c.name === saveArtboardContent.name)).toHaveLength(1);
+
+      await act(async () => {
+        resolveContentSave({ artboard: artboardsMeta[0]!, html: "<main><h1>初稿</h1></main>" });
+      });
+      await waitFor(() => renderer.root.findAll(n => n.props?.testID === "desktop-edit-content-modal").length === 0);
+      expect(contentSaveCalls).toHaveLength(1);
+      await act(async () => renderer.unmount());
+    } finally {
+      unregisterOuter();
+      resetKeyScopes();
+      if (previousWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = previousWindow;
+    }
+  });
 });

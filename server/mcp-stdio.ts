@@ -1,4 +1,5 @@
 import { PassThrough, Writable, type Readable } from "node:stream";
+import { StringDecoder } from "node:string_decoder";
 import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { StdioServerTransport } from "@modelcontextprotocol/sdk/server/stdio.js";
 import type { Transport } from "@modelcontextprotocol/sdk/shared/transport.js";
@@ -49,6 +50,14 @@ function formatToolError(error: unknown): string {
 }
 
 const requestIdKey = (id: string | number): string => `${typeof id}:${String(id)}`;
+
+function decodeStreamChunk(decoder: StringDecoder, chunk: unknown): string {
+  if (Buffer.isBuffer(chunk)) return decoder.write(chunk);
+  if (chunk instanceof Uint8Array) {
+    return decoder.write(Buffer.from(chunk.buffer, chunk.byteOffset, chunk.byteLength));
+  }
+  return String(chunk);
+}
 
 /** Executes one management tool by name against AdminService. Shared by MCP Stdio and tests. */
 export async function dispatchAdminTool(
@@ -326,43 +335,64 @@ export async function runMcpStdio(
     emitLine(line);
   };
 
-  const protocolOut = new Writable({
-    write(chunk, _encoding, callback) {
-      let text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-      while (text.length > 0) {
-        const nl = text.indexOf("\n");
-        if (outDroppingOverflow) {
-          if (nl === -1) break;
-          outDroppingOverflow = false;
-          text = text.slice(nl + 1);
-          continue;
-        }
-        if (nl === -1) {
-          const chunkBytes = Buffer.byteLength(text, "utf8");
-          if (outRemainderBytes + chunkBytes > maxFrameBytes) {
-            outRemainder = "";
-            outRemainderBytes = 0;
-            outDroppingOverflow = true;
-            failActivePending(`Response frame exceeds ${maxFrameBytes} byte limit`, ErrorCode.InvalidRequest);
-            break;
-          }
-          outRemainder += text;
-          outRemainderBytes += chunkBytes;
-          break;
-        }
-        const segment = text.slice(0, nl);
+  const outDecoder = new StringDecoder("utf8");
+  const feedProtocolOutText = (initialText: string) => {
+    let text = initialText;
+    while (text.length > 0) {
+      const nl = text.indexOf("\n");
+      if (outDroppingOverflow) {
+        if (nl === -1) break;
+        outDroppingOverflow = false;
         text = text.slice(nl + 1);
-        const segBytes = Buffer.byteLength(segment, "utf8");
-        if (outRemainderBytes + segBytes > maxFrameBytes) {
+        continue;
+      }
+      if (nl === -1) {
+        const chunkBytes = Buffer.byteLength(text, "utf8");
+        if (outRemainderBytes + chunkBytes > maxFrameBytes) {
           outRemainder = "";
           outRemainderBytes = 0;
+          outDroppingOverflow = true;
           failActivePending(`Response frame exceeds ${maxFrameBytes} byte limit`, ErrorCode.InvalidRequest);
-          continue;
+          break;
         }
-        const line = outRemainder + segment;
+        outRemainder += text;
+        outRemainderBytes += chunkBytes;
+        break;
+      }
+      const segment = text.slice(0, nl);
+      text = text.slice(nl + 1);
+      const segBytes = Buffer.byteLength(segment, "utf8");
+      if (outRemainderBytes + segBytes > maxFrameBytes) {
         outRemainder = "";
         outRemainderBytes = 0;
-        handleProtocolOutLine(line);
+        failActivePending(`Response frame exceeds ${maxFrameBytes} byte limit`, ErrorCode.InvalidRequest);
+        continue;
+      }
+      const line = outRemainder + segment;
+      outRemainder = "";
+      outRemainderBytes = 0;
+      handleProtocolOutLine(line);
+    }
+  };
+
+  const protocolOut = new Writable({
+    write(chunk, _encoding, callback) {
+      const text = decodeStreamChunk(outDecoder, chunk);
+      if (text.length > 0) feedProtocolOutText(text);
+      callback();
+    },
+    final(callback) {
+      const flushed = outDecoder.end();
+      if (flushed.length > 0) feedProtocolOutText(flushed);
+      if (!outDroppingOverflow && outRemainder.length > 0) {
+        const tail = outRemainder;
+        outRemainder = "";
+        outRemainderBytes = 0;
+        handleProtocolOutLine(tail);
+      } else {
+        outRemainder = "";
+        outRemainderBytes = 0;
+        outDroppingOverflow = false;
       }
       callback();
     },
@@ -474,6 +504,7 @@ export async function runMcpStdio(
     }
   };
 
+  const inDecoder = new StringDecoder("utf8");
   let inRemainder = "";
   let inRemainderBytes = 0;
   let inDroppingOverflow = false;
@@ -491,47 +522,54 @@ export async function runMcpStdio(
     });
   };
 
-  try {
-    await new Promise<void>((resolve, reject) => {
-      const onData = (chunk: Buffer | string) => {
-        let text = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
-        while (text.length > 0) {
-          const nl = text.indexOf("\n");
-          if (inDroppingOverflow) {
-            if (nl === -1) return;
-            inDroppingOverflow = false;
-            text = text.slice(nl + 1);
-            continue;
-          }
-          if (nl === -1) {
-            const chunkBytes = Buffer.byteLength(text, "utf8");
-            if (inRemainderBytes + chunkBytes > maxFrameBytes) {
-              inRemainder = "";
-              inRemainderBytes = 0;
-              inDroppingOverflow = true;
-              enqueueFrameTooLarge();
-              return;
-            }
-            inRemainder += text;
-            inRemainderBytes += chunkBytes;
-            return;
-          }
-          const segment = text.slice(0, nl);
-          text = text.slice(nl + 1);
-          const segBytes = Buffer.byteLength(segment, "utf8");
-          if (inRemainderBytes + segBytes > maxFrameBytes) {
-            inRemainder = "";
-            inRemainderBytes = 0;
-            enqueueFrameTooLarge();
-            continue;
-          }
-          const line = inRemainder + segment;
+  const feedInputText = (initialText: string) => {
+    let text = initialText;
+    while (text.length > 0) {
+      const nl = text.indexOf("\n");
+      if (inDroppingOverflow) {
+        if (nl === -1) return;
+        inDroppingOverflow = false;
+        text = text.slice(nl + 1);
+        continue;
+      }
+      if (nl === -1) {
+        const chunkBytes = Buffer.byteLength(text, "utf8");
+        if (inRemainderBytes + chunkBytes > maxFrameBytes) {
           inRemainder = "";
           inRemainderBytes = 0;
-          chain = chain.then(() => processLine(line));
+          inDroppingOverflow = true;
+          enqueueFrameTooLarge();
+          return;
         }
+        inRemainder += text;
+        inRemainderBytes += chunkBytes;
+        return;
+      }
+      const segment = text.slice(0, nl);
+      text = text.slice(nl + 1);
+      const segBytes = Buffer.byteLength(segment, "utf8");
+      if (inRemainderBytes + segBytes > maxFrameBytes) {
+        inRemainder = "";
+        inRemainderBytes = 0;
+        enqueueFrameTooLarge();
+        continue;
+      }
+      const line = inRemainder + segment;
+      inRemainder = "";
+      inRemainderBytes = 0;
+      chain = chain.then(() => processLine(line));
+    }
+  };
+
+  try {
+    await new Promise<void>((resolve, reject) => {
+      const onData = (chunk: Buffer | Uint8Array | string) => {
+        const text = decodeStreamChunk(inDecoder, chunk);
+        if (text.length > 0) feedInputText(text);
       };
       const onEnd = () => {
+        const flushed = inDecoder.end();
+        if (flushed.length > 0) feedInputText(flushed);
         if (!inDroppingOverflow && inRemainder.length > 0) {
           const tail = inRemainder;
           inRemainder = "";

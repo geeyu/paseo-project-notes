@@ -733,11 +733,205 @@ export const ADMIN_INVARIANTS: readonly string[] = [
   "long_bodies_accept_stdin_and_redact_secrets_on_share",
 ];
 
+const NESTED_CHILDREN_FALLBACK_DESC =
+  "Optional deeper nested subtasks (same fields, max depth 5, max 30 total nodes)";
+
+function parseDefRef(ref: unknown): string | null {
+  if (typeof ref !== "string") return null;
+  if (ref.startsWith("#/$defs/")) return ref.slice("#/$defs/".length);
+  if (ref.startsWith("#/definitions/")) return ref.slice("#/definitions/".length);
+  return null;
+}
+
+/**
+ * Eliminates recursive `$ref` cycles (direct or mutual) and `maxItems` on recursive array nodes
+ * so emitted JSON Schemas stay 100% acyclic across Anthropic Claude, Gemini FunctionDeclaration,
+ * OpenAI, and all MCP schema expanders while preserving shared non-cyclic `$defs` (such as
+ * `TaskSnapshot` and `TaskIdRef`) and runtime Zod recursive validation.
+ */
+function breakCyclicSchemaRefs(root: Record<string, unknown>): Record<string, unknown> {
+  const defsKey =
+    root.$defs && typeof root.$defs === "object" && !Array.isArray(root.$defs)
+      ? "$defs"
+      : root.definitions && typeof root.definitions === "object" && !Array.isArray(root.definitions)
+        ? "definitions"
+        : null;
+  const defs = defsKey ? (root[defsKey] as Record<string, unknown>) : null;
+  const brokenDefNames = new Set<string>();
+
+  const visit = (
+    node: unknown,
+    activeDefs: ReadonlySet<string>,
+    activePointers: ReadonlySet<string>,
+    pointer: string,
+  ): unknown => {
+    if (Array.isArray(node)) {
+      return node.map((item, idx) => visit(item, activeDefs, activePointers, `${pointer}/${idx}`));
+    }
+    if (!node || typeof node !== "object") return node;
+
+    const obj = node as Record<string, unknown>;
+    if (obj.type === "array" && obj.items && typeof obj.items === "object" && !Array.isArray(obj.items)) {
+      const itemObj = obj.items as Record<string, unknown>;
+      const itemRef = typeof itemObj.$ref === "string" ? itemObj.$ref : null;
+      const itemDefName = parseDefRef(itemRef);
+      const isCyclicRef =
+        (itemDefName !== null && activeDefs.has(itemDefName))
+        || (itemRef !== null && (itemRef === "#" || activePointers.has(itemRef)));
+      if (isCyclicRef) {
+        if (itemDefName !== null) brokenDefNames.add(itemDefName);
+        const { maxItems: _dropMax, items: _dropItems, ...rest } = obj;
+        return {
+          ...rest,
+          description:
+            typeof rest.description === "string" && rest.description.trim()
+              ? rest.description
+              : NESTED_CHILDREN_FALLBACK_DESC,
+          items: { type: "object" },
+        };
+      }
+    }
+
+    if (typeof obj.$ref === "string") {
+      const ref = obj.$ref;
+      const defName = parseDefRef(ref);
+      if ((defName !== null && activeDefs.has(defName)) || ref === "#" || activePointers.has(ref)) {
+        if (defName !== null) brokenDefNames.add(defName);
+        const { $ref: _dropRef, ...rest } = obj;
+        return { type: "object", ...rest };
+      }
+      return { ...obj };
+    }
+
+    const nextPointers = new Set(activePointers);
+    nextPointers.add(pointer);
+
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(obj)) {
+      if (pointer === "#" && (k === "$defs" || k === "definitions")) continue;
+      out[k] = visit(v, activeDefs, nextPointers, `${pointer}/${k}`);
+    }
+    return out;
+  };
+
+  let cleanedDefs: Record<string, unknown> | null = null;
+  if (defs) {
+    cleanedDefs = {};
+    const finished = new Set<string>();
+
+    const cleanDef = (name: string, stack: ReadonlySet<string>): unknown => {
+      if (finished.has(name)) return cleanedDefs![name];
+      const nextStack = new Set(stack);
+      nextStack.add(name);
+      const defPointer = `#/${defsKey}/${name}`;
+      const cleaned = visit(defs[name], nextStack, new Set([defPointer]), defPointer);
+
+      const resolveMutual = (sub: unknown): unknown => {
+        if (Array.isArray(sub)) return sub.map(resolveMutual);
+        if (!sub || typeof sub !== "object") return sub;
+        const rec = sub as Record<string, unknown>;
+        if (rec.type === "array" && rec.items && typeof rec.items === "object" && !Array.isArray(rec.items)) {
+          const target = parseDefRef((rec.items as Record<string, unknown>).$ref);
+          if (target && target in defs) {
+            if (nextStack.has(target)) {
+              brokenDefNames.add(target);
+              const { maxItems: _dropMax, items: _dropItems, ...rest } = rec;
+              return {
+                ...rest,
+                description:
+                  typeof rest.description === "string" && rest.description.trim()
+                    ? rest.description
+                    : NESTED_CHILDREN_FALLBACK_DESC,
+                items: { type: "object" },
+              };
+            }
+            cleanDef(target, nextStack);
+          }
+        }
+        if (typeof rec.$ref === "string") {
+          const target = parseDefRef(rec.$ref);
+          if (target && target in defs) {
+            if (nextStack.has(target)) {
+              brokenDefNames.add(target);
+              const { $ref: _dropRef, ...rest } = rec;
+              return { type: "object", ...rest };
+            }
+            cleanDef(target, nextStack);
+          }
+        }
+        const copy: Record<string, unknown> = {};
+        for (const [k, v] of Object.entries(rec)) copy[k] = resolveMutual(v);
+        return copy;
+      };
+
+      const finalDef = resolveMutual(cleaned);
+      cleanedDefs![name] = finalDef;
+      finished.add(name);
+      return finalDef;
+    };
+
+    for (const name of Object.keys(defs)) {
+      cleanDef(name, new Set());
+    }
+  }
+
+  const result = visit(root, new Set(), new Set(["#"]), "#") as Record<string, unknown>;
+
+  if (cleanedDefs && defsKey) {
+    const refCounts = new Map<string, number>();
+    const countRefs = (node: unknown) => {
+      if (Array.isArray(node)) {
+        for (const item of node) countRefs(item);
+        return;
+      }
+      if (!node || typeof node !== "object") return;
+      const rec = node as Record<string, unknown>;
+      const target = parseDefRef(rec.$ref);
+      if (target) refCounts.set(target, (refCounts.get(target) ?? 0) + 1);
+      for (const v of Object.values(rec)) countRefs(v);
+    };
+    countRefs(result);
+    for (const defVal of Object.values(cleanedDefs)) countRefs(defVal);
+
+    const toInline = new Set<string>();
+    for (const name of brokenDefNames) {
+      if ((refCounts.get(name) ?? 0) <= 1) toInline.add(name);
+    }
+
+    const inlineRefs = (node: unknown): unknown => {
+      if (Array.isArray(node)) return node.map(inlineRefs);
+      if (!node || typeof node !== "object") return node;
+      const rec = node as Record<string, unknown>;
+      const target = parseDefRef(rec.$ref);
+      if (target && toInline.has(target) && cleanedDefs![target] && typeof cleanedDefs![target] === "object") {
+        const { $ref: _dropRef, ...rest } = rec;
+        return { ...(cleanedDefs![target] as Record<string, unknown>), ...rest };
+      }
+      const out: Record<string, unknown> = {};
+      for (const [k, v] of Object.entries(rec)) out[k] = inlineRefs(v);
+      return out;
+    };
+
+    const inlinedResult = inlineRefs(result) as Record<string, unknown>;
+    const remainingDefs: Record<string, unknown> = {};
+    for (const [name, val] of Object.entries(cleanedDefs)) {
+      if (!toInline.has(name)) remainingDefs[name] = inlineRefs(val);
+    }
+    if (Object.keys(remainingDefs).length > 0) {
+      inlinedResult[defsKey] = remainingDefs;
+    }
+    return inlinedResult;
+  }
+
+  return result;
+}
+
 function safeJsonSchema(schema: z.ZodType): Record<string, unknown> {
   try {
     const toJson = (z as unknown as { toJSONSchema?: (s: z.ZodType, opts?: Record<string, unknown>) => Record<string, unknown> }).toJSONSchema;
     if (typeof toJson === "function") {
-      const json = toJson(schema, { unrepresentable: "any", io: "input" });
+      const raw = toJson(schema, { unrepresentable: "any", io: "input" });
+      const json = raw && typeof raw === "object" ? breakCyclicSchemaRefs(raw) : raw;
       if (json && typeof json === "object" && !("type" in json) && ("oneOf" in json || "anyOf" in json)) {
         return { type: "object", ...json };
       }

@@ -383,7 +383,7 @@ function ChatNoteFooterInner({
     [hostId, activeNoteId],
   );
 
-  const lastResolvedDesignRef = useRef<{ workspaceId: string; status: DesignStatus | null } | null>(null);
+  const lastResolvedDesignRef = useRef<{ workspaceId: string; itemId: string | null; status: DesignStatus | null } | null>(null);
 
   // Fallback design-status query ONLY when the first hop did not already supply inline design status for `activeNoteId`.
   const fallbackDesignQuery = useQuery<DesignStatus | null>({
@@ -394,12 +394,13 @@ function ChatNoteFooterInner({
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
-    placeholderData: previousData => (
-      previousData !== undefined
-        ? previousData
-        : (workspaceId && lastResolvedDesignRef.current?.workspaceId === workspaceId
-            ? lastResolvedDesignRef.current.status
-            : undefined)
+    placeholderData: () => (
+      workspaceId
+      && activeNoteId
+      && lastResolvedDesignRef.current?.workspaceId === workspaceId
+      && lastResolvedDesignRef.current?.itemId === activeNoteId
+        ? lastResolvedDesignRef.current.status
+        : undefined
     ),
     queryFn: async () => {
       try {
@@ -713,14 +714,15 @@ function ChatNoteFooterInner({
       return;
     }
     if (inlineCoversActiveNote) {
-      lastResolvedDesignRef.current = { workspaceId, status: inlineDesign.status };
+      lastResolvedDesignRef.current = { workspaceId, itemId: activeNoteId, status: inlineDesign.status };
       return;
     }
     if (!fallbackDesignQuery.isPending && !fallbackDesignQuery.isPlaceholderData) {
-      lastResolvedDesignRef.current = { workspaceId, status: fallbackDesignQuery.data ?? null };
+      lastResolvedDesignRef.current = { workspaceId, itemId: activeNoteId, status: fallbackDesignQuery.data ?? null };
     }
   }, [
     workspaceId,
+    activeNoteId,
     inlineCoversActiveNote,
     inlineDesign.status,
     fallbackDesignQuery.isPending,

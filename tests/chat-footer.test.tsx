@@ -997,7 +997,7 @@ describe("chat footer", () => {
     }
   });
 
-  it("keeps DesignPill stable via placeholderData when switching tasks and enforces non-overlapping compact hitSlop and maxWidth", async () => {
+  it("prevents cross-task DesignPill misattribution while switching tasks and enforces non-overlapping compact hitSlop and maxWidth", async () => {
     const secondNote: ChatNote = {
       projectId: "prj_x",
       itemId: "00000000-0000-4000-8000-000000000095",
@@ -1045,20 +1045,27 @@ describe("chat footer", () => {
       expect(switcherBtn.props.hitSlop).toMatchObject({ left: 2, right: 2 });
       expect(addSubtaskBtn.props.hitSlop).toMatchObject({ left: 2, right: 2 });
 
-      // Switch to secondNote via +1 panel: while secondNote's designStatus query is pending, DesignPill stays mounted without flicker.
+      // Switch to secondNote (no design) via +1 panel: while secondNote's designStatus query is pending, Task A's DesignPill MUST NOT render for Task B.
       await act(async () => { switcherBtn.props.onPress(); });
       expect(tree.root.findByProps({ testID: "chat-footer-task-switcher-counter" }).props.children).toBe("1/2");
       await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${secondNote.itemId}` }).props.onPress(); });
       expect(text(tree)).toContain("第二条关联任务");
-      expect(text(tree)).toContain("设计 · 待确认");
+      expect(text(tree)).not.toContain("设计 · 待确认");
 
-      // Once secondNote's designStatus resolves to null, DesignPill clears cleanly.
+      // Once secondNote's designStatus resolves to null, DesignPill remains absent.
       await act(async () => {
         resolveSecondDesign({ [secondNote.itemId]: null });
         await Promise.resolve();
         await Promise.resolve();
       });
       expect(text(tree)).not.toContain("设计 · 待确认");
+
+      // Switching back to Task A restores Task A's own DesignPill cleanly.
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+      await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${note.itemId}` }).props.onPress(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+      expect(text(tree)).toContain("登录页崩溃");
+      expect(text(tree)).toContain("设计 · 待确认");
     } finally {
       await act(async () => { tree.unmount(); });
     }

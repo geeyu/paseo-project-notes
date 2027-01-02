@@ -10,7 +10,7 @@ import { KEY_SCOPE_PRIORITY, useKeyScope } from "../platform/key-scope";
 import { useOptionalCanvasUi } from "./canvas-context";
 import { createPresentationInk, INK_PALETTE, type PresentationInkController, type PresentationInkTool } from "./presentation-ink";
 import { buildSrcdoc, useDesktopRuntime } from "./runtime";
-import { WEB_SCROLL_Y } from "./shared-views";
+import { canvasTouch, WEB_SCROLL_Y } from "./shared-views";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 type ArtboardItem = DesignView["artboards"][number];
@@ -500,15 +500,17 @@ export function DesktopDemo({ theme, view, t, initialArtboardId, busy = false, o
         </View>
       ) : null}
 
-      <View style={{
-        position: "absolute" as never,
-        bottom: 14,
-        left: 0,
-        right: 0,
-        alignItems: "center",
-        pointerEvents: "box-none",
-        zIndex: 75,
-      }}>
+      <View style={[
+        canvasTouch.boxNone,
+        {
+          position: "absolute" as never,
+          bottom: 14,
+          left: 0,
+          right: 0,
+          alignItems: "center",
+          zIndex: 75,
+        },
+      ]}>
         {capsuleCollapsed ? (
           <Pressable
             accessibilityRole="button"

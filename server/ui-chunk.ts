@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 import { readdir, readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
 import type { PluginHandlerContext, PluginServerContext } from "@getpaseo/plugin/server";
@@ -93,6 +94,69 @@ function addLocalAnchorDirs(target: string[], seen: Set<string>, anchor: string 
   pushUniqueDir(target, seen, path.resolve(anchor, "..", "server", "generated"));
 }
 
+function expandHomePath(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed === "~") return homedir();
+  if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
+    return path.join(homedir(), trimmed.slice(2));
+  }
+  return trimmed;
+}
+
+async function resolvePluginDirsFromConfigFile(
+  paseoHome: string,
+  readText: (filePath: string) => Promise<string>,
+): Promise<string[]> {
+  const configPath = path.join(paseoHome, "config.json");
+  let raw: string;
+  try {
+    raw = await readText(configPath);
+  } catch {
+    return [];
+  }
+  let parsed: unknown;
+  try {
+    parsed = JSON.parse(raw);
+  } catch {
+    return [];
+  }
+  const rootObj = parsed && typeof parsed === "object" && !Array.isArray(parsed)
+    ? (parsed as { plugins?: unknown; config?: { plugins?: unknown } })
+    : null;
+  const rawPlugins = rootObj?.plugins ?? rootObj?.config?.plugins;
+  if (!rawPlugins || typeof rawPlugins !== "object" || Array.isArray(rawPlugins)) return [];
+  const plugins = rawPlugins as Record<string, { path?: unknown } | undefined>;
+
+  const dirs: string[] = [];
+  const seen = new Set<string>();
+  const resolveEntryPath = (rawPath: unknown): string | null => {
+    if (typeof rawPath !== "string" || !rawPath.trim()) return null;
+    const expanded = expandHomePath(rawPath);
+    return path.isAbsolute(expanded) ? path.resolve(expanded) : path.resolve(paseoHome, expanded);
+  };
+  const add = (resolved: string | null) => {
+    if (!resolved || seen.has(resolved)) return;
+    seen.add(resolved);
+    dirs.push(resolved);
+  };
+
+  add(resolveEntryPath(plugins[PLUGIN_ID]?.path));
+  for (const [id, entry] of Object.entries(plugins)) {
+    if (id === PLUGIN_ID) continue;
+    const resolved = resolveEntryPath(entry?.path);
+    if (!resolved || seen.has(resolved)) continue;
+    const manifestRaw = await readText(path.join(resolved, "paseo-plugin.json")).catch(() => null);
+    if (!manifestRaw) continue;
+    try {
+      const manifest = JSON.parse(manifestRaw) as { id?: unknown };
+      if (manifest?.id === PLUGIN_ID) add(resolved);
+    } catch {
+      // Ignore malformed plugin manifests.
+    }
+  }
+  return dirs;
+}
+
 async function scanInstalledPluginGeneratedDirs(paseoHome: string): Promise<string[]> {
   const pluginsRoot = path.join(paseoHome, "plugins");
   try {
@@ -173,16 +237,20 @@ export function registerClientChunks(
     }
     sawMismatch ??= phase1.mismatchHash;
 
-    // Phase 2: Paseo daemon plugin config (`resolvePluginDirs`), env overrides, `PASEO_HOME/plugins/<id>`, and `process.cwd()`.
+    // Phase 2: Paseo daemon plugin config (`resolvePluginDirs` -> read-only `<paseoHome>/config.json` fallback),
+    // env overrides, `PASEO_HOME/plugins/<id>`, and `process.cwd()`.
     const fallbackDirs: string[] = [];
     const fallbackSeen = new Set<string>();
-    const pluginDirs = await resolvePluginDirs(
+    const runtime = getRuntimeConfig();
+    let pluginDirs = await resolvePluginDirs(
       context?.paseo as Parameters<typeof resolvePluginDirs>[0],
     ).catch(() => []);
+    if (pluginDirs.length === 0) {
+      pluginDirs = await resolvePluginDirsFromConfigFile(runtime.paseoHome, readText).catch(() => []);
+    }
     for (const pluginDir of pluginDirs) {
       pushUniqueDir(fallbackDirs, fallbackSeen, path.join(pluginDir, "server", "generated"));
     }
-    const runtime = getRuntimeConfig();
     const explicitPluginDir = (process.env.PASEO_PROJECT_NOTES_DIR ?? runtime.env.PASEO_PROJECT_NOTES_DIR)?.trim();
     if (explicitPluginDir) {
       pushUniqueDir(fallbackDirs, fallbackSeen, path.join(explicitPluginDir, "server", "generated"));

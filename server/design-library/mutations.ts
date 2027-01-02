@@ -24,8 +24,8 @@ import { INBOX_PROJECT_ID } from "../../shared/schema";
 import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
 import { designGuide, starterArtboardHtml } from "../canvas/guide";
+import { withDesignDirLock } from "../canvas/workflow-store";
 import { generateDesignKey, LinkStore } from "../links";
-import { externalLockFile, withPathLock } from "../path-lock";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot } from "../store";
 import {
@@ -176,7 +176,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
   if (!clean) throw new Error(t("serverDesign.titleRequired"));
   const dir = path.join(designLibraryRoot(env), key, slug);
   const manifestFile = path.join(dir, "design.json");
-  return withPathLock(externalLockFile(dir, "manifest", env), async (owned) => {
+  return withDesignDirLock(dir, async (owned) => {
     const raw = await readFile(manifestFile, "utf8").catch(() => null);
     if (raw === null) throw new Error(t("serverDesign.designNotFound", { design: `${key}/${slug}` }));
     let parsedRaw: unknown;
@@ -187,7 +187,7 @@ export async function renameLibraryDesign(key: string, slug: string, title: stri
     await atomicWriteJson(manifestFile, checked.data, { beforeRename: owned });
     clearJsonCache(manifestFile);
     return { title: checked.data.title };
-  });
+  }, env);
 }
 
 /** Creates a new empty design directly inside the flat library under its folder key. */

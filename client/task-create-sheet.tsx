@@ -202,6 +202,7 @@ export function TaskCreateSheet({
   const [nestedOverlayOpen, setNestedOverlayOpen] = useState(false);
   const [openKey, setOpenKey] = useState(0);
   const mountedRef = useRef(true);
+  const submittingRef = useRef(false);
   const createdItemRef = useRef<{ itemId: string; projectId: string } | null>(null);
 
   useEffect(() => {
@@ -213,6 +214,7 @@ export function TaskCreateSheet({
 
   useEffect(() => {
     createdItemRef.current = null;
+    submittingRef.current = false;
     if (open) {
       setError(null);
       setBusy(false);
@@ -247,7 +249,7 @@ export function TaskCreateSheet({
 
     let designs: Awaited<ReturnType<typeof listDesigns>>["designs"] = [];
     try {
-      const listed = await listDesigns({});
+      const listed = await listDesigns({ filter: "designs", includeComments: false });
       designs = listed?.designs ?? [];
     } catch {
       return { linkedCount: 0, failedCount: refs.length };
@@ -389,7 +391,8 @@ export function TaskCreateSheet({
         : t("cockpit.createSheetTitle");
 
   const handleSave = async (fields: NoteFields) => {
-    if (busy) return;
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -427,12 +430,14 @@ export function TaskCreateSheet({
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err, t("board.operationFailed")));
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };
 
   const handleStart = async (fields: NoteFields, workflowId?: string, profileId?: string) => {
-    if (busy) return;
+    if (submittingRef.current || busy) return;
+    submittingRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -474,6 +479,7 @@ export function TaskCreateSheet({
     } catch (err) {
       if (mountedRef.current) setError(errorMessage(err, t("launchUi.requestFailed")));
     } finally {
+      submittingRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };
@@ -496,7 +502,7 @@ export function TaskCreateSheet({
       theme={theme}
       title={modalTitle}
       open={open}
-      onOpenChange={next => { if (!next && !busy && !nestedOverlayOpen) onClose(); }}
+      onOpenChange={next => { if (!next && !busy && !submittingRef.current && !nestedOverlayOpen) onClose(); }}
       scrollable={false}
       layer="MODAL"
       dismissible={!busy && !nestedOverlayOpen}

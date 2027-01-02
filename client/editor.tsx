@@ -343,6 +343,7 @@ function EditorFormBody({ theme, hostId, editor, poolName, parentLabel, allItems
   useKeyScope(
     KEY_SCOPE_PRIORITY.MODAL,
     event => {
+      if (event.isComposing) return false;
       if (event.repeat || event.altKey) return false;
       if (!(event.metaKey || event.ctrlKey) || event.key !== "Enter") return false;
       if (!canSaveRef.current) return false;

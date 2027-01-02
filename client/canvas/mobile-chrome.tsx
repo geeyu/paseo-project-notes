@@ -22,6 +22,7 @@ import {
 import { MobileMoreMenu, MobileNavDrawer, type MobileMoreAction } from "./mobile-drawer";
 import type { MobileCanvasMode } from "./mobile-overview";
 import type { ViewMode } from "./mobile-page-canvas";
+import { canvasTouch } from "./shared-views";
 
 type Translate = (key: string, values?: Record<string, string | number>) => string;
 const ROW = { flexDirection: "row" as const, alignItems: "center" as const };
@@ -229,7 +230,7 @@ export function MobileImmersivePill({
     );
   };
   return (
-    <View testID="mobile-immersive-pill" style={{ pointerEvents: "box-none", position: "absolute", right: 14, bottom: 18, maxWidth: "92%", ...ROW, flexWrap: "wrap", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 22, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, opacity: 0.92 }}>
+    <View testID="mobile-immersive-pill" style={[canvasTouch.boxNone, { position: "absolute", right: 14, bottom: 18, maxWidth: "92%", ...ROW, flexWrap: "wrap", gap: 6, paddingHorizontal: 10, paddingVertical: 6, borderRadius: 22, borderWidth: 1, borderColor: c.border, backgroundColor: c.surface1, opacity: 0.92 }]}>
       {pageTotal > 1 && onStepPage ? (
         <View testID="mobile-capsule-pager" style={{ ...ROW, borderRadius: 14, backgroundColor: c.surface0 }}>
           {step(-1)}
@@ -269,7 +270,7 @@ export function MobileInlineNotice({
   if (!notice) return null;
   const { colors: c } = theme;
   return (
-    <View style={{ pointerEvents: "box-none", position: "absolute", left: space.md, right: space.md, bottom: 96, zIndex: 90 }}>
+    <View style={[canvasTouch.boxNone, { position: "absolute", left: space.md, right: space.md, bottom: 96, zIndex: 90 }]}>
       {mBtn(
         t("inlineNotice"),
         onDismiss,

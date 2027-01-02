@@ -69,7 +69,7 @@ import {
   fingerprintDesignWorkingTreeCached,
   resolveSafeSubdir,
   resolveVersionNodeContentFingerprint,
-  restoreVersionSnapshotUnlocked,
+  withVersionSnapshotCheckoutUnlocked,
 } from "../design-library/version-tree";
 import {
   ITEM_LABEL,
@@ -729,8 +729,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(moveElement, async ({ workspaceId, slug, artboardId, dcId, style, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
-    const result = await store.moveElement(root, slug, artboardId, dcId, style, expected, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
+    const { workflowChanged, ...result } = await store.moveElement(root, slug, artboardId, dcId, style, expected, undefined, options.env);
+    await emitDesignChanged(root, workspaceId, slug, paseo, workflowChanged ? "design" : "design:tweak");
 
     return result;
   });
@@ -805,8 +805,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(editText, async ({ workspaceId, slug, artboardId, target, before, after, expected }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
-    const result = await store.editText(root, slug, artboardId, target, before, after, expected, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
+    const { workflowChanged, ...result } = await store.editText(root, slug, artboardId, target, before, after, expected, undefined, options.env);
+    await emitDesignChanged(root, workspaceId, slug, paseo, workflowChanged ? "design" : "design:tweak");
 
     return result;
   });
@@ -814,8 +814,8 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
   server.handle(saveTweaks, async ({ workspaceId, slug, values }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
-    const result = await store.saveTweaks(root, slug, values, undefined, options.env);
-    await emitDesignChanged(root, workspaceId, slug, paseo, "design:tweak");
+    const { workflowChanged, ...result } = await store.saveTweaks(root, slug, values, undefined, options.env);
+    await emitDesignChanged(root, workspaceId, slug, paseo, workflowChanged ? "design" : "design:tweak");
 
     return result;
   });
@@ -934,12 +934,13 @@ export function registerHandlers(server: PluginServerContext, now: () => number 
       slug,
       { ...(requestId ? { requestId } : {}) },
       new Date(now()).toISOString(),
-      async (version) => {
+      async (version, commit) => {
         const snapshotDir = await resolveVersionSnapshotDir(dir, version);
         if (snapshotDir) {
-          await restoreVersionSnapshotUnlocked(dir, version);
+          await withVersionSnapshotCheckoutUnlocked(dir, version, commit);
         } else {
           await restoreDesignSnapshot({ key, slug, version, targetDir: dir }, { env: options.env });
+          await commit();
         }
       },
       undefined,

@@ -1964,4 +1964,65 @@ describe("Self-Reconciling State Engine (v0.23.0)", () => {
     expect(listTaskSummaries(db, otherTask.task!.id)).toHaveLength(1);
     closeUnifiedDb(pluginData, env);
   });
+
+  it("[Wave 3 P2 #2] mergePendingInput leaves allowAutoLlm undefined when omitted so deps.allowAutoLlm = true is preserved across coalesced runs", async () => {
+    const { env, boards, taxonomy, links, stateBus } = await makeEnv();
+    const fakePaseo = {
+      workspaces: {
+        list: async () => ({ entries: [{ id: "wks_merge_llm", workspaceDirectory: "/tmp/merge-repo", projectId: "prj_1" }] }),
+        ref: () => ({ setMetadata: async () => undefined }),
+      },
+      agents: { list: async () => ({ entries: [] }) },
+    } as never;
+
+    let releaseFirstRun!: () => void;
+    let firstRunStarted!: () => void;
+    const firstRunStartedPromise = new Promise<void>(resolve => { firstRunStarted = resolve; });
+    const firstRunGate = new Promise<void>(resolve => { releaseFirstRun = resolve; });
+    let probeCount = 0;
+    const llmRuns: number[] = [];
+
+    const reconciler = new StateReconciler({
+      boards,
+      taxonomy,
+      links,
+      stateBus,
+      env,
+      debounceMs: 0,
+      allowAutoLlm: true,
+      probeGit: async () => {
+        probeCount += 1;
+        const current = probeCount;
+        if (current === 1) {
+          firstRunStarted();
+          await firstRunGate;
+        }
+        return {
+          branch: "feat/merge-llm",
+          headCommit: `deadbe${current}`,
+          changedFiles: 2,
+          changedPaths: ["a.ts", "b.ts"],
+          repoName: "repo",
+        };
+      },
+      planWithLlm: async () => {
+        llmRuns.push(probeCount);
+        return { shouldRegisterTask: false, taskUpdates: [], designUpdates: [] };
+      },
+    });
+
+    // Run 1 starts and blocks; queue 2 pending calls BOTH with `allowAutoLlm: undefined` so `mergePendingInput` runs.
+    const p1 = reconciler.reconcileWorkspace({ workspaceId: "wks_merge_llm", paseo: fakePaseo, trigger: "agent.turn.after" });
+    await firstRunStartedPromise;
+    const p2 = reconciler.reconcileWorkspace({ workspaceId: "wks_merge_llm", paseo: fakePaseo, trigger: "agent.turn.after" });
+    const p3 = reconciler.reconcileWorkspace({ workspaceId: "wks_merge_llm", paseo: fakePaseo, trigger: "agent.turn.after" });
+    releaseFirstRun();
+
+    const [r1, r2, r3] = await Promise.all([p1, p2, p3]);
+    expect(probeCount).toBe(2);
+    expect(llmRuns).toEqual([1, 2]);
+    expect(r1.aiStatus).toBe("applied");
+    expect(r2).toBe(r3);
+    expect(r2.aiStatus).toBe("applied");
+  });
 });

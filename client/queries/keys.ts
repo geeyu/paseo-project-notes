@@ -167,6 +167,7 @@ export interface InvalidateProjectNotesOptions {
   includeTaskContext?: boolean;
   includeDashboard?: boolean;
   includeDesigns?: boolean;
+  includeDesignComments?: boolean;
   includeCanvasDesignsOnly?: boolean;
   includeTaxonomy?: boolean;
   includeLaunches?: boolean;
@@ -206,6 +207,12 @@ export async function invalidateProjectNotesQueries(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "chat-footer", hostId] }),
       queryClient.invalidateQueries({ queryKey: ["project-notes", "chat-footer-design", hostId] }),
     );
+  } else if (opts?.includeDesignComments) {
+    tasks.push(
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "designs", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "design", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
+    );
   } else if (opts?.includeCanvasDesignsOnly) {
     tasks.push(
       queryClient.invalidateQueries({ queryKey: ["project-notes", "canvas-design", hostId] }),
@@ -227,7 +234,7 @@ export async function invalidateProjectNotesQueries(
 }
 
 /** Merges one or more `WorkspaceStateEvent.reason` tokens into the minimal invalidation options needed. */
-function invalidationOptionsForReasons(reasons: ReadonlySet<string>): InvalidateProjectNotesOptions {
+export function invalidationOptionsForReasons(reasons: ReadonlySet<string>): InvalidateProjectNotesOptions {
   if (reasons.size === 0) {
     return {
       includeSpaceInbox: true,
@@ -246,6 +253,7 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
     includeTaskContext: false,
     includeDashboard: false,
     includeDesigns: false,
+    includeDesignComments: false,
     includeCanvasDesignsOnly: false,
     includeTaxonomy: false,
     includeLaunches: false,
@@ -274,6 +282,10 @@ function invalidationOptionsForReasons(reasons: ReadonlySet<string>): Invalidate
         merged.includeTaskContext = true;
         break;
       case "design:comment":
+        // Comment mutations update open-comment badges in Design Gallery (`designs`), Task design cards (`design`),
+        // and the open canvas (`canvas-design`) while skipping dashboard/space-inbox/space-totals/chat-footer refetches.
+        merged.includeDesignComments = true;
+        break;
       case "design:tweak":
         merged.includeCanvasDesignsOnly = true;
         break;

@@ -39,6 +39,7 @@ import { computeDesignDiffForDir } from "../server/canvas/baseline-diff";
 import { checkPages } from "../server/canvas/check";
 import { registerHandlers } from "../server/canvas/handlers";
 import { ConflictError, isBlocksTemplateHtml } from "../server/canvas/page-ops";
+import { addArtboard } from "../server/canvas/store";
 import { statKey } from "../server/canvas/store-core";
 import { createDesignTools } from "../server/canvas/tools";
 import {
@@ -62,6 +63,7 @@ import {
   fingerprintDesignDir,
   forkVersionNode,
   readDesignMeta,
+  renameLibraryDesign,
   resolveRevisionSnapshotDir,
   resolveVersionSnapshotDir,
   restoreDesignSnapshot,
@@ -72,6 +74,7 @@ import {
 } from "../server/design-library";
 import { fingerprintDesignWorkingTreeCached, resolveSafeSubdir } from "../server/design-library/version-tree";
 import { runDataDoctor } from "../server/doctor";
+import { loadLocaleFromDisk } from "../server/i18n-server";
 import { buildDesignLibraryView } from "../server/design-library-view";
 import { ActiveAgentsGuard, checkGitWorkspaceClean } from "../server/git-gate";
 import { LaunchService } from "../server/launch";
@@ -2273,6 +2276,226 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       expect((await readWorkflowFromDir(rollDir)).currentVersionId).toBe(vLive.versionNode.id);
       expect(await readdir(path.join(rollDir, "versions"))).toEqual(versionsBeforeFork);
       expect((await readdir(rollDir)).some((name) => name.startsWith(".checkout-backup-"))).toBe(false);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+    }
+  });
+
+  it("Wave-3 Server P1/P2: approved editText/saveTweaks/moveElement transition broadcasts 'design', leading HTML comments skip fragment wrapping, discardRevision rolls back on workflow write failure, addArtboard/renameLibraryDesign share dir lock, and i18n reads DB read-only", async () => {
+    const { home, dataRoot, env } = await makeIsolatedEnv("pn-w3-srv-");
+    const prevHome = process.env.PASEO_HOME;
+    process.env.PASEO_HOME = home;
+    try {
+      const links = new LinkStore({ file: path.join(dataRoot, "links.json"), env });
+      const stateBus = new WorkspaceStateBus();
+      const reasons: string[] = [];
+      stateBus.subscribe("*", (event) => {
+        reasons.push(event.reason);
+      });
+
+      const created = await createBlankDesignInLibrary({ title: "Wave3 Guard", archetype: "ui" }, { env, links });
+      const wsId = `pn:key:${created.key}`;
+      const handlers = new Map<string, (input: unknown, ctx: unknown) => Promise<unknown>>();
+      registerHandlers(
+        { handle: (contract: { name: string }, fn: (input: unknown, ctx: unknown) => Promise<unknown>) => { handlers.set(contract.name, fn); } } as never,
+        () => 1_700_000_000_000,
+        { links, stateBus, env },
+      );
+
+      // 1. P1 #1: approved -> revising transition via editText / saveTweaks / moveElement emits "design",
+      //    while subsequent edits already in "revising" emit "design:tweak".
+      await handlers.get(approveDesignRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, note: "Lock v1", requestId: "req-w3-approve-1" },
+        { paseo: {} },
+      );
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
+
+      const src1 = (await handlers.get(getArtboardSource.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1" },
+        { paseo: {} },
+      )) as { source: string };
+      reasons.length = 0;
+
+      const editRes1 = (await handlers.get(editText.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          target: { dcId: "screen-title", path: [], index: 0 },
+          before: "Wave3 Guard",
+          after: "Wave3 Edited",
+          expected: src1.source,
+        },
+        { paseo: {} },
+      )) as Record<string, unknown>;
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect(reasons.splice(0)).toEqual(["design"]);
+      expect("workflowChanged" in editRes1).toBe(false);
+
+      // Second edit while already revising -> no workflow transition -> "design:tweak".
+      await handlers.get(editText.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          target: { dcId: "screen-title", path: [], index: 0 },
+          before: "Wave3 Edited",
+          after: "Wave3 Edited Again",
+          expected: editRes1.source as string,
+        },
+        { paseo: {} },
+      );
+      expect(reasons.splice(0)).toEqual(["design:tweak"]);
+
+      // Re-approve, then saveTweaks -> approved -> revising emits "design", repeat emits "design:tweak".
+      await handlers.get(approveDesignRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, note: "Lock v2", requestId: "req-w3-approve-2" },
+        { paseo: {} },
+      );
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("approved");
+      reasons.length = 0;
+
+      const tweakRes1 = (await handlers.get(saveTweaks.name)!(
+        { workspaceId: wsId, slug: created.slug, values: {} },
+        { paseo: {} },
+      )) as Record<string, unknown>;
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect(reasons.splice(0)).toEqual(["design"]);
+      expect("workflowChanged" in tweakRes1).toBe(false);
+
+      await handlers.get(saveTweaks.name)!(
+        { workspaceId: wsId, slug: created.slug, values: {} },
+        { paseo: {} },
+      );
+      expect(reasons.splice(0)).toEqual(["design:tweak"]);
+
+      // Re-approve, then moveElement -> approved -> revising emits "design".
+      await handlers.get(approveDesignRpc.name)!(
+        { workspaceId: wsId, slug: created.slug, note: "Lock v3", requestId: "req-w3-approve-3" },
+        { paseo: {} },
+      );
+      const srcBeforeMove = (await handlers.get(getArtboardSource.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1" },
+        { paseo: {} },
+      )) as { source: string };
+      reasons.length = 0;
+      const moveRes = (await handlers.get(moveElement.name)!(
+        {
+          workspaceId: wsId,
+          slug: created.slug,
+          artboardId: "board-1",
+          dcId: "screen-title",
+          style: { translate: "2px 4px" },
+          expected: srcBeforeMove.source,
+        },
+        { paseo: {} },
+      )) as Record<string, unknown>;
+      expect((await readWorkflowFromDir(created.directory)).state).toBe("revising");
+      expect(reasons.splice(0)).toEqual(["design"]);
+      expect("workflowChanged" in moveRes).toBe(false);
+
+      // 2. P2 #3: Leading HTML comments before `<!doctype html>` or `<html>` are NOT double-wrapped.
+      const commentedDoctypeDoc = [
+        "<!-- agent-banner: screen v2 -->",
+        "<!doctype html>",
+        "<!-- comment between doctype and html -->",
+        '<html lang="zh-CN"><head><meta charset="utf-8"><title>Commented Doc</title></head><body><h1 data-dc-id="board-title">Full Doc</h1></body></html>',
+        "",
+      ].join("\n");
+      const savedCommented = (await handlers.get(saveArtboardContent.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1", mode: "html", html: commentedDoctypeDoc },
+        { paseo: {} },
+      )) as { html: string };
+      expect(savedCommented.html).toBe(commentedDoctypeDoc);
+      expect(await readFile(path.join(created.directory, "board-1.html"), "utf8")).toBe(commentedDoctypeDoc);
+
+      const commentedHtmlOnlyDoc = "  <!-- top comment -->\n<html lang=\"en\"><body><p>No doctype</p></body></html>";
+      const savedHtmlOnly = (await handlers.get(saveArtboardContent.name)!(
+        { workspaceId: wsId, slug: created.slug, artboardId: "board-1", mode: "html", html: commentedHtmlOnlyDoc },
+        { paseo: {} },
+      )) as { html: string };
+      expect(savedHtmlOnly.html).toBe(commentedHtmlOnlyDoc);
+
+      // 3. P2 #1: discardRevision rolls back working directory cleanly when writeWorkflow fails inside .checkout-backup-* tx.
+      const dDiscard = await createBlankDesignInLibrary({ title: "Discard Rollback", archetype: "ui" }, { env, links });
+      const dDir = dDiscard.directory;
+      const dBoardFile = path.join(dDir, "board-1.html");
+      const approvedDiscard = await approveDesign(
+        `pn:key:${dDiscard.key}`,
+        dDiscard.slug,
+        { requestId: "req-w3-discard-approve" },
+        "2027-01-02T01:00:00.000Z",
+        undefined,
+        dDiscard.key,
+        env,
+      );
+      expect(approvedDiscard.workflow.state).toBe("approved");
+      await startRevision(`pn:key:${dDiscard.key}`, dDiscard.slug, "WIP change", "2027-01-02T01:05:00.000Z", dDiscard.key, env);
+      const wipHtml = "<!doctype html><html><body><h1>Uncommitted WIP Revision</h1></body></html>";
+      await writeFile(dBoardFile, wipHtml, "utf8");
+      await writeFile(path.join(dDir, "wip-extra.html"), "<!doctype html><p>extra</p>", "utf8");
+
+      let sawBackupDirDuringWrite = false;
+      await expect(
+        discardRevision(
+          `pn:key:${dDiscard.key}`,
+          dDiscard.slug,
+          {
+            requestId: "req-w3-discard-fail",
+            writeWorkflow: async () => {
+              const entries = await readdir(dDir);
+              sawBackupDirDuringWrite = entries.some((name) => name.startsWith(".checkout-backup-"));
+              throw new Error("SIMULATED_DISCARD_WORKFLOW_WRITE_FAIL");
+            },
+          },
+          "2027-01-02T01:10:00.000Z",
+          undefined,
+          dDiscard.key,
+          env,
+        ),
+      ).rejects.toThrow("SIMULATED_DISCARD_WORKFLOW_WRITE_FAIL");
+
+      expect(sawBackupDirDuringWrite).toBe(true);
+      expect(await readFile(dBoardFile, "utf8")).toBe(wipHtml);
+      expect(await readFile(path.join(dDir, "wip-extra.html"), "utf8")).toBe("<!doctype html><p>extra</p>");
+      expect((await readWorkflowFromDir(dDir)).state).toBe("revising");
+      expect((await readdir(dDir)).some((name) => name.startsWith(".checkout-backup-"))).toBe(false);
+
+      // 4. P1 #4: addArtboard & renameLibraryDesign share withDesignDirLock without reentrant deadlock.
+      const dLock = await createBlankDesignInLibrary({ title: "Unified Lock Test", archetype: "ui" }, { env, links });
+      await approveDesign(
+        `pn:key:${dLock.key}`,
+        dLock.slug,
+        { requestId: "req-w3-lock-approve" },
+        "2027-01-02T01:20:00.000Z",
+        undefined,
+        dLock.key,
+        env,
+      );
+      await writeFile(path.join(dLock.directory, "ref-1.html"), "<!doctype html><h1>Ref</h1>", "utf8");
+      await addArtboard(
+        `pn:key:${dLock.key}`,
+        dLock.slug,
+        { id: "ref-1", title: "Ref 1", file: "ref-1.html", width: 1200 },
+        undefined,
+        dLock.key,
+        env,
+      );
+      expect((await readWorkflowFromDir(dLock.directory)).state).toBe("revising");
+      const renamed = await renameLibraryDesign(dLock.key, dLock.slug, "Unified Lock Renamed", env);
+      expect(renamed.title).toBe("Unified Lock Renamed");
+
+      // 5. P1 #5: loadLocaleFromDisk opens SQLite read-only without running DDL/migrations.
+      const rwDb = openUnifiedDb(dataRoot, env);
+      rwDb.prepare(
+        "INSERT OR REPLACE INTO design_records (id, design_key, slug, pool_id, updated_at) VALUES ('dsn-ro/probe', 'dsn-ro', 'probe', 'pool:untouched', ?)",
+      ).run("2027-01-02T00:00:00.000Z");
+      await loadLocaleFromDisk({ home, env, defaultSetting: "zh-CN" });
+      const rowAfterLocale = rwDb
+        .prepare("SELECT pool_id FROM design_records WHERE id = 'dsn-ro/probe'")
+        .get() as { pool_id: string | null } | undefined;
+      expect(rowAfterLocale?.pool_id).toBe("pool:untouched");
     } finally {
       if (prevHome === undefined) delete process.env.PASEO_HOME;
       else process.env.PASEO_HOME = prevHome;

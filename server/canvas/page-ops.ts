@@ -204,7 +204,7 @@ export function patchPage(
   patch: (text: string, artboard: Artboard) => string,
   designKey?: string,
   env?: Record<string, string | undefined>,
-): Promise<{ source: string; version: string }> {
+): Promise<{ source: string; version: string; workflowChanged: boolean }> {
   const dir = designDir(root, slug, designKey, env);
   return withDesignDirLock(dir, async () => {
     const read = await readManifest(root, slug, designKey, env);
@@ -217,8 +217,8 @@ export function patchPage(
     if (contentHash(text) !== expected) throw new ConflictError(`${artboard.file} changed on disk`);
     await writeFileAtomic(file, patch(text, artboard));
     const view = await renderArtboard(root, slug, artboard, designKey, env);
-    await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => undefined);
-    return { source: view.source, version: view.version };
+    const workflowChanged = await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => false);
+    return { source: view.source, version: view.version, workflowChanged };
   }, env);
 }
 
@@ -232,7 +232,7 @@ export function moveElement(
   expected: string,
   designKey?: string,
   env?: Record<string, string | undefined>,
-): Promise<{ source: string; version: string }> {
+): Promise<{ source: string; version: string; workflowChanged: boolean }> {
   return patchPage(root, slug, artboardId, expected, (text, artboard) => {
     const tags = findByDcId(text, dcId);
     if (tags.length === 0) throw new Error(`No element with data-dc-id="${dcId}" in ${artboard.file}`);
@@ -253,7 +253,7 @@ export function editText(
   expected: string,
   designKey?: string,
   env?: Record<string, string | undefined>,
-): Promise<{ source: string; version: string }> {
+): Promise<{ source: string; version: string; workflowChanged: boolean }> {
   return patchPage(root, slug, artboardId, expected, (text) => replaceText(text, target, before, after), designKey, env);
 }
 
@@ -323,7 +323,7 @@ export function saveTweaks(
   values: TweakValues,
   designKey?: string,
   env?: Record<string, string | undefined>,
-): Promise<{ values: TweakValues; versions: Record<string, string> }> {
+): Promise<{ values: TweakValues; versions: Record<string, string>; workflowChanged: boolean }> {
   const dir = designDir(root, slug, designKey, env);
   return withDesignDirLock(dir, async () => {
     const read = await readManifest(root, slug, designKey, env);
@@ -335,8 +335,8 @@ export function saveTweaks(
     const views = await Promise.all(
       manifest.artboards.map((artboard) => artboardLimit(() => renderArtboard(root, slug, artboard, designKey, env))),
     );
-    await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => undefined);
-    return { values: saved, versions: Object.fromEntries(views.map((view) => [view.id, view.version])) };
+    const workflowChanged = await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => false);
+    return { values: saved, versions: Object.fromEntries(views.map((view) => [view.id, view.version])), workflowChanged };
   }, env);
 }
 
@@ -892,7 +892,8 @@ export function saveArtboardContent(
       });
     } else {
       const rawHtml = input.html ?? "";
-      nextHtml = /^\s*(?:<!doctype\s+html\b[^>]*>\s*)?<html[\s>]/i.test(rawHtml)
+      const strippedLeading = rawHtml.replace(/^(?:\s|<!--[\s\S]*?-->)+/, "");
+      nextHtml = /^(?:<!doctype\s+html\b[^>]*>(?:\s|<!--[\s\S]*?-->)*)?<html[\s>]/i.test(strippedLeading)
         ? rawHtml
         : wrapHtmlFragmentDocument(rawTitle ?? current.title, rawHtml);
     }

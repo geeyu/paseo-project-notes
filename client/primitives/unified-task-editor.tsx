@@ -123,6 +123,7 @@ export function UnifiedTaskInlineEditor({
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const mountedRef = useRef(true);
+  const savingRef = useRef(false);
 
   useEffect(() => { mountedRef.current = true; return () => { mountedRef.current = false; }; }, []);
   useEffect(() => {
@@ -133,7 +134,7 @@ export function UnifiedTaskInlineEditor({
   useEffect(() => { onBusyChange?.(busy); return () => { onBusyChange?.(false); }; }, [busy, onBusyChange]);
   useEffect(() => () => { onNestedOpenChange?.(false); }, [onNestedOpenChange]);
 
-  const changedElsewhere = item.id === baseItem.id && item.revision !== baseItem.revision;
+  const changedElsewhere = !busy && !savingRef.current && item.id === baseItem.id && item.revision !== baseItem.revision;
   const editor = useMemo<Editor>(() => editorFor(baseItem), [baseItem]);
   const filteredRepos = useMemo(() => resolveFilteredRepos(selectedPoolId, poolById, validRepos), [selectedPoolId, poolById, validRepos]);
 
@@ -144,7 +145,8 @@ export function UnifiedTaskInlineEditor({
   };
 
   const handleSave = async (fields: NoteFields) => {
-    if (busy) return;
+    if (savingRef.current || busy) return;
+    savingRef.current = true;
     setBusy(true);
     setError(null);
     try {
@@ -188,6 +190,7 @@ export function UnifiedTaskInlineEditor({
     } catch (failure) {
       if (mountedRef.current) setError(errorMessage(failure, t("board.operationFailed")));
     } finally {
+      savingRef.current = false;
       if (mountedRef.current) setBusy(false);
     }
   };

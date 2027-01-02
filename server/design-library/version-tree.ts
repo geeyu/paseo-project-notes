@@ -569,10 +569,6 @@ async function withSnapshotCheckout<T>(
   }
 }
 
-async function checkoutSnapshotToWorkingDir(snapshotDir: string, designDir: string): Promise<string[]> {
-  return withSnapshotCheckout(snapshotDir, designDir, async (snapFiles) => snapFiles);
-}
-
 async function assertApprovePreconditions(designDir: string, workflow: DesignWorkflowFile): Promise<void> {
   const manifestPath = path.join(designDir, MANIFEST_FILE);
   let raw: unknown;
@@ -1108,6 +1104,25 @@ export function setPrimaryVersionNode(
 }
 
 /**
+ * Checks out a resolved version or legacy baseline snapshot into `designDir` without re-acquiring
+ * the per-design workflow lock, keeping `.checkout-backup-*` alive through `onCheckedOut` so any
+ * failure during `onCheckedOut` (such as persisting `workflow.json` in `discardRevision`)
+ * automatically rolls back the live working directory.
+ */
+export async function withVersionSnapshotCheckoutUnlocked<T>(
+  designDir: string,
+  versionRef: string,
+  onCheckedOut: (checkedOut: { files: string[]; snapshotDir: string }) => Promise<T>,
+): Promise<T> {
+  const resolved = path.resolve(designDir);
+  const snapshotDir = await resolveVersionSnapshotDir(resolved, versionRef);
+  if (!snapshotDir) {
+    throw new Error(`Snapshot directory missing for version: ${versionRef}`);
+  }
+  return withSnapshotCheckout(snapshotDir, resolved, (files) => onCheckedOut({ files, snapshotDir }));
+}
+
+/**
  * Restores a resolved version or legacy baseline snapshot into `designDir` without re-acquiring the
  * per-design workflow lock (for callers already holding the workflow lock, e.g. `discardRevision`).
  */
@@ -1115,13 +1130,7 @@ export async function restoreVersionSnapshotUnlocked(
   designDir: string,
   versionRef: string,
 ): Promise<{ files: string[]; snapshotDir: string }> {
-  const resolved = path.resolve(designDir);
-  const snapshotDir = await resolveVersionSnapshotDir(resolved, versionRef);
-  if (!snapshotDir) {
-    throw new Error(`Snapshot directory missing for version: ${versionRef}`);
-  }
-  const files = await checkoutSnapshotToWorkingDir(snapshotDir, resolved);
-  return { files, snapshotDir };
+  return withVersionSnapshotCheckoutUnlocked(designDir, versionRef, async (checkedOut) => checkedOut);
 }
 
 /**

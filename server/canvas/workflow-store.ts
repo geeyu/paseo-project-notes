@@ -25,7 +25,11 @@ import {
 import { joinList } from "../../shared/i18n";
 import { t } from "../../shared/text";
 import { clearJsonCache } from "../design-library/paths";
-import { buildApprovedVersionForBaselineUnlocked, MAX_VERSION_NODES } from "../design-library/version-tree";
+import {
+  buildApprovedVersionForBaselineUnlocked,
+  MAX_VERSION_NODES,
+  withVersionSnapshotCheckoutUnlocked,
+} from "../design-library/version-tree";
 import { externalLockFile, withPathLock } from "../path-lock";
 import { transitionDesignState } from "../statechart";
 import { designDir, designKeyFor } from "./paths";
@@ -123,17 +127,18 @@ function appendRequestId(workflow: DesignWorkflowFile, requestId: string | undef
 /**
  * Unlocked `approved/implementing/delivered -> revising` transition for callers already holding
  * `withDesignDirLock(dir, ...)` (such as `page-ops.ts` write operations).
+ * Returns `true` iff workflow state actually transitioned to `revising`.
  */
-export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string): Promise<void> {
+export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string): Promise<boolean> {
   await ensureDesignExists(dir, slug);
   const file = await readWorkflowFromDir(dir);
   const confirmed = file.state === "approved" || file.state === "implementing" || file.state === "delivered";
-  if (!confirmed || !file.activeBaseline) return;
+  if (!confirmed || !file.activeBaseline) return false;
   const tr = transitionDesignState(file.state, "revising", {
     actor: "user",
     hasBaseline: Boolean(file.activeBaseline),
   });
-  if (!tr.ok) return;
+  if (!tr.ok) return false;
   const nowIso = new Date().toISOString();
   const next = designWorkflowFileSchema.parse({
     ...file,
@@ -153,13 +158,15 @@ export async function enterRevisingIfApprovedUnlocked(dir: string, slug: string)
   });
   if (JSON.stringify(next) !== JSON.stringify(file)) {
     await writeWorkflowFile(dir, next);
+    return true;
   }
+  return false;
 }
 
 /** approved/implementing/delivered → revising when an artboard is edited after confirmation. */
-export async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<void> {
+export async function enterRevisingIfApproved(root: string, slug: string, designKey?: string, env?: Record<string, string | undefined>): Promise<boolean> {
   const dir = designDir(root, slug, designKey, env);
-  await withDesignDirLock(dir, () => enterRevisingIfApprovedUnlocked(dir, slug), env).catch(() => undefined);
+  return withDesignDirLock(dir, () => enterRevisingIfApprovedUnlocked(dir, slug), env).catch(() => false);
 }
 
 /** Sending comments returns an in-review design to drafting; on an approved/implementing/delivered design it starts a revision. */
@@ -459,6 +466,8 @@ export function startRevision(
 
 export interface DiscardRevisionInput {
   requestId?: string;
+  /** @internal Test seam for overriding final workflow persistence to verify checkout rollback semantics. */
+  writeWorkflow?: (dir: string, workflow: DesignWorkflowFile) => Promise<void>;
 }
 
 export function discardRevision(
@@ -466,7 +475,7 @@ export function discardRevision(
   slug: string,
   input: DiscardRevisionInput,
   nowIso: string,
-  restore: (version: string) => Promise<void>,
+  restore?: ((version: string, commit: () => Promise<void>) => Promise<void>) | null,
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<DesignWorkflowFile> {
@@ -488,7 +497,6 @@ export function discardRevision(
     if (!tr.ok) {
       throw new DesignWorkflowError("INVALID_STATE", tr.reason);
     }
-    await restore(baseline.version);
     const restoredVersionId =
       [...(current.versions ?? [])].reverse().find(
         (v) => v.approved && (v.label === current.activeBaseline || v.fingerprint === baseline.commit),
@@ -513,7 +521,18 @@ export function discardRevision(
       updatedAt: nowIso,
       processedRequestIds: appendRequestId(current, input.requestId),
     };
-    await writeWorkflowFile(dir, next);
+    const persistWorkflow = input.writeWorkflow ?? writeWorkflowFile;
+    let committed = false;
+    const commit = async () => {
+      await persistWorkflow(dir, next);
+      committed = true;
+    };
+    if (restore) {
+      await restore(baseline.version, commit);
+      if (!committed) await commit();
+    } else {
+      await withVersionSnapshotCheckoutUnlocked(dir, baseline.version, commit);
+    }
     return next;
   }, env);
 }

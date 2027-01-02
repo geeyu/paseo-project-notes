@@ -59,9 +59,10 @@ import {
 } from "./store-core";
 import {
   DesignWorkflowError,
-  enterRevisingIfApproved,
+  enterRevisingIfApprovedUnlocked,
   readWorkflowFromDir,
   transitionAfterCommentsSent,
+  withDesignDirLock,
 } from "./workflow-store";
 
 // ---- Re-exports (100% backwards-compatible facade) ---------------------------------------
@@ -287,7 +288,7 @@ export function addArtboard(
   env?: Record<string, string | undefined>,
 ): Promise<void> {
   const dir = designDir(root, slug, designKey, env);
-  return withPathLock(externalLockFile(dir, "manifest", env), async () => {
+  return withDesignDirLock(dir, async () => {
     const read = await readManifest(root, slug, designKey, env);
     if (!read.manifest) throw new Error(read.error);
     if (read.manifest.artboards.some((candidate) => candidate.id === artboard.id)) {
@@ -300,9 +301,8 @@ export function addArtboard(
     );
     artboards.push(artboard);
     await writeManifest(root, slug, { ...read.manifest, artboards }, designKey, env);
-  }).then(async () => {
-    await enterRevisingIfApproved(root, slug, designKey, env);
-  });
+    await enterRevisingIfApprovedUnlocked(dir, slug).catch(() => undefined);
+  }, env);
 }
 
 /** The design folders: every direct child of design/ that has a design.json. */

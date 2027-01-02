@@ -1,7 +1,7 @@
 import type { PluginTheme } from "@getpaseo/plugin";
 import { Icon, ScrollView } from "@getpaseo/plugin/client/ui";
 import { useEffect, useState, type ReactNode } from "react";
-import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import { ActivityIndicator, Pressable, StyleSheet, Text, View, type ViewStyle } from "react-native";
 import type {
   ArtboardChangeKind,
   AttachedReportMeta,
@@ -38,6 +38,13 @@ function webStyle(style: Record<string, string>): object {
 
 /** Web-only vertical scroll container helper; native platforms rely on RN ScrollView. */
 export const WEB_SCROLL_Y = /* @__PURE__ */ webStyle({ overflowY: "auto", overflowX: "hidden" });
+
+/** Compiled via StyleSheet.create so react-native-web polyfills `pointerEvents: "box-none"`, safe under partial RN mocks. */
+export function createCanvasStyles<T extends Record<string, ViewStyle>>(styles: T): T {
+  return typeof StyleSheet?.create === "function" ? (StyleSheet.create(styles as never) as T) : styles;
+}
+
+export const canvasTouch = createCanvasStyles({ boxNone: { pointerEvents: "box-none" } });
 
 export function reportKindKey(kind: AttachedReportMeta["kind"]): string {
   return kind === "research"

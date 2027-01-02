@@ -1,5 +1,6 @@
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { join } from "node:path";
 import { pathToFileURL } from "node:url";
 import { build } from "esbuild";
@@ -482,6 +483,105 @@ describe("client chunks", () => {
     expect(resolvedFromPaseo.hash).toBe(QUICK_CHUNK.hash);
     expect(resolvedFromPaseo.code).toBe(realCode);
     expect(fallbackReads).toContain(realFile);
+
+    // Wave 3 P2 #4: When `paseo.config.get()` fails or returns empty, falls back to read-only `<paseoHome>/config.json` with `~/` expansion.
+    const prevHome = process.env.PASEO_HOME;
+    const prevDirEnv = process.env.PASEO_PROJECT_NOTES_DIR;
+    const virtualHome = join(root, "__virtual-paseo-home__");
+    const virtualConfigPath = join(virtualHome, "config.json");
+    const expandedDirectDir = join(homedir(), ".paseo-test-direct-plugin");
+    const expandedDirectChunk = join(expandedDirectDir, "server", "generated", "quick-chunk.txt");
+    const expandedAliasDir = join(homedir(), ".paseo-test-aliased-plugin");
+    const expandedAliasManifest = join(expandedAliasDir, "paseo-plugin.json");
+    const expandedAliasChunk = join(expandedAliasDir, "server", "generated", "quick-chunk.txt");
+
+    try {
+      process.env.PASEO_HOME = virtualHome;
+      delete process.env.PASEO_PROJECT_NOTES_DIR;
+
+      // Case A: `paseo.config.get()` rejects -> matches direct `paseo-project-notes` key with `~/` expansion.
+      let directHandler: ((input: unknown, context?: unknown) => Promise<unknown>) | undefined;
+      const directReads: string[] = [];
+      registerClientChunks(
+        {
+          handle: ((_rpc: unknown, fn: (input: unknown, context?: unknown) => Promise<unknown>) => {
+            directHandler = fn;
+          }) as never,
+        },
+        {
+          disableLocalDefaults: true,
+          readFileText: async filePath => {
+            directReads.push(filePath);
+            if (filePath === virtualConfigPath) {
+              return JSON.stringify({
+                plugins: {
+                  "paseo-project-notes": { path: "~/.paseo-test-direct-plugin" },
+                },
+              });
+            }
+            if (filePath === expandedDirectChunk) return realCode;
+            throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          },
+        },
+      );
+      const fromDirectConfig = getClientChunk.output.parse(await directHandler!(quickInput, {
+        paseo: {
+          config: {
+            get: async () => { throw new Error("daemon config RPC unavailable"); },
+          },
+        },
+      }));
+      expect(fromDirectConfig.hash).toBe(QUICK_CHUNK.hash);
+      expect(fromDirectConfig.code).toBe(realCode);
+      expect(directReads).toContain(virtualConfigPath);
+      expect(directReads).toContain(expandedDirectChunk);
+
+      // Case B: `paseo.config.get()` returns empty plugins -> matches custom alias via `paseo-plugin.json` + `~/` expansion.
+      let aliasHandler: ((input: unknown, context?: unknown) => Promise<unknown>) | undefined;
+      const aliasReads: string[] = [];
+      registerClientChunks(
+        {
+          handle: ((_rpc: unknown, fn: (input: unknown, context?: unknown) => Promise<unknown>) => {
+            aliasHandler = fn;
+          }) as never,
+        },
+        {
+          disableLocalDefaults: true,
+          readFileText: async filePath => {
+            aliasReads.push(filePath);
+            if (filePath === virtualConfigPath) {
+              return JSON.stringify({
+                plugins: {
+                  "custom-notes-alias": { path: "~/.paseo-test-aliased-plugin" },
+                },
+              });
+            }
+            if (filePath === expandedAliasManifest) {
+              return JSON.stringify({ id: "paseo-project-notes" });
+            }
+            if (filePath === expandedAliasChunk) return realCode;
+            throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+          },
+        },
+      );
+      const fromAliasConfig = getClientChunk.output.parse(await aliasHandler!(quickInput, {
+        paseo: {
+          config: {
+            get: async () => ({ config: { plugins: {} } }),
+          },
+        },
+      }));
+      expect(fromAliasConfig.hash).toBe(QUICK_CHUNK.hash);
+      expect(fromAliasConfig.code).toBe(realCode);
+      expect(aliasReads).toContain(virtualConfigPath);
+      expect(aliasReads).toContain(expandedAliasManifest);
+      expect(aliasReads).toContain(expandedAliasChunk);
+    } finally {
+      if (prevHome === undefined) delete process.env.PASEO_HOME;
+      else process.env.PASEO_HOME = prevHome;
+      if (prevDirEnv === undefined) delete process.env.PASEO_PROJECT_NOTES_DIR;
+      else process.env.PASEO_PROJECT_NOTES_DIR = prevDirEnv;
+    }
   });
 
   it("lazily fetches, deduplicates, caches, and injects iframe runtimes while failing silently on unsupported RPCs", async () => {

@@ -226,4 +226,66 @@ describe("Stdio MCP JSON-RPC 2.0 server", () => {
     expect(second.error).toBeUndefined();
     expect(JSON.parse(second.result.content[0].text)).toEqual({ ok: true, idType: "string" });
   });
+
+  it("[Wave 3 P1 #6] decodes multi-byte UTF-8 Chinese characters split across Buffer chunks without U+FFFD corruption", async () => {
+    const title = "中文多字节分片校验：设计稿与任务同步";
+    const body = "跨 Buffer 边界切分三字节汉字与全角标点，绝不产生乱码。";
+    const frame = Buffer.from(
+      `${JSON.stringify({
+        jsonrpc: "2.0",
+        id: 50,
+        method: "tools/call",
+        params: {
+          name: "pm_task",
+          arguments: { action: "create", title, body },
+        },
+      })}\n`,
+      "utf8",
+    );
+    // Second frame without trailing newline to also exercise `inDecoder.end()` flush on EOF.
+    const tailTitle = "尾帧中文无换行校验";
+    const tailFrame = Buffer.from(
+      JSON.stringify({
+        jsonrpc: "2.0",
+        id: 51,
+        method: "tools/call",
+        params: {
+          name: "pm_task",
+          arguments: { action: "create", title: tailTitle },
+        },
+      }),
+      "utf8",
+    );
+
+    const input = new PassThrough();
+    const lines: string[] = [];
+    const done = runMcpStdio(service, { input, output: line => lines.push(line) });
+
+    // Slice into 2-byte Buffer chunks so every 3-byte Chinese UTF-8 sequence is split across chunk boundaries.
+    const combined = Buffer.concat([frame, tailFrame]);
+    for (let offset = 0; offset < combined.length; offset += 2) {
+      input.write(combined.subarray(offset, Math.min(offset + 2, combined.length)));
+    }
+    input.end();
+    await done;
+
+    expect(lines).toHaveLength(2);
+    for (const line of lines) {
+      expect(line).not.toContain("\uFFFD");
+    }
+    const firstResp = JSON.parse(lines[0]!) as { id: number; error?: unknown; result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(firstResp.id).toBe(50);
+    expect(firstResp.error).toBeUndefined();
+    expect(firstResp.result.isError).toBeUndefined();
+    const created1 = JSON.parse(firstResp.result.content[0]!.text) as { task: { title: string; body: string } };
+    expect(created1.task.title).toBe(title);
+    expect(created1.task.body).toBe(body);
+
+    const secondResp = JSON.parse(lines[1]!) as { id: number; error?: unknown; result: { isError?: boolean; content: Array<{ text: string }> } };
+    expect(secondResp.id).toBe(51);
+    expect(secondResp.error).toBeUndefined();
+    expect(secondResp.result.isError).toBeUndefined();
+    const created2 = JSON.parse(secondResp.result.content[0]!.text) as { task: { title: string } };
+    expect(created2.task.title).toBe(tailTitle);
+  });
 });

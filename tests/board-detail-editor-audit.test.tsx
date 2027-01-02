@@ -790,6 +790,92 @@ describe("2. EditorForm audit fixes (Bug E2, Bug E3, Title Enter, compact edit C
     }
   });
 
+  it("blocks Cmd/Ctrl+Enter save during IME composition (isComposing=true or keyCode=229) and resumes after composition ends", async () => {
+    const savedWindow = (globalThis as Record<string, unknown>).window;
+    const savedDocument = (globalThis as Record<string, unknown>).document;
+    const listeners: Array<{ type: string; handler: (ev: Record<string, unknown>) => void }> = [];
+    resetKeyScopes();
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (ev: Record<string, unknown>) => void) => {
+        listeners.push({ type, handler });
+      },
+      removeEventListener: (type: string, handler: (ev: Record<string, unknown>) => void) => {
+        const idx = listeners.findIndex(item => item.type === type && item.handler === handler);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+
+    const fireKey = (opts: { key?: string; metaKey?: boolean; ctrlKey?: boolean; isComposing?: boolean; keyCode?: number }) => {
+      const entry = listeners.find(item => item.type === "keydown");
+      const ev = {
+        key: opts.key ?? "Enter",
+        code: opts.key ?? "Enter",
+        metaKey: Boolean(opts.metaKey),
+        ctrlKey: Boolean(opts.ctrlKey),
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        isComposing: Boolean(opts.isComposing),
+        keyCode: opts.keyCode ?? 13,
+        defaultPrevented: false,
+        target: { tagName: "TEXTAREA", isContentEditable: false, closest: () => null },
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        stopImmediatePropagation: vi.fn(),
+      };
+      entry?.handler(ev);
+      return ev;
+    };
+
+    try {
+      const onSave = vi.fn();
+      const existing = makeItem({ id: PARENT_ID, title: "输入法组合态测试", body: "原始正文" });
+      const r = await mountNode(createElement(EditorForm, {
+        theme,
+        hostId: "srv-audit",
+        editor: editorFor(existing),
+        busy: false,
+        compact: false,
+        error: null,
+        changedElsewhere: false,
+        pools,
+        repos: [{ id: "prj_git", name: "核心仓库" }],
+        onCancel: vi.fn(),
+        onSave,
+        onCopyDraft: vi.fn(),
+        onLoadLatest: vi.fn(),
+      }));
+
+      const composingMeta = fireKey({ metaKey: true, key: "Enter", isComposing: true });
+      const composingCtrl = fireKey({ ctrlKey: true, key: "Enter", isComposing: true });
+      expect(onSave).not.toHaveBeenCalled();
+      expect(composingMeta.preventDefault).not.toHaveBeenCalled();
+      expect(composingCtrl.preventDefault).not.toHaveBeenCalled();
+
+      const keyCode229Ev = fireKey({ metaKey: true, key: "Enter", isComposing: false, keyCode: 229 });
+      expect(onSave).not.toHaveBeenCalled();
+      expect(keyCode229Ev.preventDefault).not.toHaveBeenCalled();
+
+      const committedEv = fireKey({ metaKey: true, key: "Enter", isComposing: false, keyCode: 13 });
+      expect(committedEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledTimes(1);
+
+      await act(async () => { r.unmount(); });
+      expect(listeners.filter(item => item.type === "keydown")).toHaveLength(0);
+    } finally {
+      resetKeyScopes();
+      if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = savedWindow;
+      if (savedDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = savedDocument;
+    }
+  });
+
   it("removes duplicate detail-set-parent header button from BoardOverlays while keeping detail-root-reparent", async () => {
     const { root } = await mountBoard(false);
     await press(root, "支付改造主任务");

@@ -62,21 +62,28 @@ async function readBoundedJson(file: string, maxBytes: number): Promise<unknown>
   }
 }
 
-/** Reads optional `i18n_state` from SQLite `schema_meta` without ever creating an empty database on read-only paths. */
+/** Reads optional `i18n_state` from SQLite `schema_meta` in strict read-only mode (zero write/DDL side-effects). */
 function readPersistedI18nState(
   base: string,
   env: Record<string, string | undefined>,
-): { setting?: unknown; device?: unknown } {
+): { setting?: unknown; device?: unknown } | null {
+  if (!existsSync(unifiedDbPath(base, env))) return null;
+  let db: ReturnType<typeof openUnifiedDb> | null = null;
   try {
-    if (!existsSync(unifiedDbPath(base, env))) return {};
-    const db = openUnifiedDb(base, env);
+    db = openUnifiedDb(base, env, { readOnly: true });
     const raw = getMetaJson<unknown>(db, I18N_STATE_META_KEY);
     if (raw && typeof raw === "object" && !Array.isArray(raw)) {
       return raw as { setting?: unknown; device?: unknown };
     }
-    return {};
+    return null;
   } catch {
-    return {};
+    return null;
+  } finally {
+    try {
+      db?.close();
+    } catch {
+      /* ignore close errors */
+    }
   }
 }
 
@@ -102,7 +109,7 @@ export async function loadLocaleFromDisk(options: {
   const base = join(options.home ?? paseoHome(env), "plugin-data", pluginId);
   const folder = join(base, "locales");
 
-  const saved = readPersistedI18nState(base, env);
+  const saved = readPersistedI18nState(base, env) ?? {};
   const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : options.defaultSetting;
   const device = normalizeLanguage(saved.device) || envLanguage(env);
 
@@ -139,7 +146,7 @@ export function createLocaleService(_server: PluginServerContext, options: Local
   const english = builtins[FALLBACK_LANGUAGE] ?? [];
   const chinese = builtins[SOURCE_LANGUAGE] ?? [];
 
-  const saved = readPersistedI18nState(base, process.env);
+  const saved = readPersistedI18nState(base, process.env) ?? {};
   const setting = typeof saved.setting === "string" && saved.setting.length <= 40 ? saved.setting : SOURCE_LANGUAGE;
   const device = normalizeLanguage(saved.device) || envLanguage(process.env);
   let active = resolveLanguage(setting, device || undefined, Object.keys(builtins));

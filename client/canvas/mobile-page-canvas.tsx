@@ -7,6 +7,7 @@ import type { ArtboardView } from "../../shared/canvas/rpc";
 import { PAGE_ZOOM_MAX, PAGE_ZOOM_MIN } from "../../shared/canvas/runtime-protocol";
 import { ImageStage, type ImageStageHandle } from "./image-stage";
 import { pinStatusColor } from "./mobile-dialogs";
+import { canvasTouch } from "./shared-views";
 import { contrastForeground, SingleLineText, toneColor } from "../kit";
 
 /** How the phone viewer lays out an artboard: at its designed desktop width, or reflowed to the phone. */
@@ -354,16 +355,18 @@ export function PageCanvas({
           />
           {/* The page moves its own body inside the viewport-sized frame; this layer repeats that transform 1:1. */}
           <View
-            style={{
-              pointerEvents: "box-none",
-              position: "absolute",
-              left: 0,
-              top: 0,
-              width: contentWidth,
-              height: contentHeight,
-              transformOrigin: "left top",
-              transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }],
-            }}
+            style={[
+              canvasTouch.boxNone,
+              {
+                position: "absolute",
+                left: 0,
+                top: 0,
+                width: contentWidth,
+                height: contentHeight,
+                transformOrigin: "left top",
+                transform: [{ translateX: pan.x }, { translateY: pan.y }, { scale }],
+              },
+            ]}
           >
             {compare && compare.opacity > 0 ? (
               <View
@@ -435,18 +438,20 @@ export function PageCanvas({
       {showQuickCapsule ? (
         <View
           testID="mobile-reading-capsule"
-          style={{
-            pointerEvents: "box-none",
-            position: "absolute",
-            left: 10,
-            right: 10,
-            bottom: 10,
-            flexDirection: "row",
-            flexWrap: "wrap",
-            justifyContent: "flex-end",
-            alignItems: "center",
-            gap: 6,
-          }}
+          style={[
+            canvasTouch.boxNone,
+            {
+              position: "absolute",
+              left: 10,
+              right: 10,
+              bottom: 10,
+              flexDirection: "row",
+              flexWrap: "wrap",
+              justifyContent: "flex-end",
+              alignItems: "center",
+              gap: 6,
+            },
+          ]}
         >
           {compare && onCycleCompare ? (
             <Pressable

@@ -12,14 +12,28 @@ notifyManager.setScheduler(queueMicrotask);
 const host = vi.hoisted(() => {
   const calls: Array<{ name: string; input: unknown }> = [];
   const sent: string[] = [];
-  return { calls, sent };
+  const compiledStyleSymbol = Symbol("compiledStyle");
+  const styleSheetCreate = vi.fn(<T extends Record<string, Record<string, unknown>>>(styles: T): T => {
+    const out: Record<string, unknown> = {};
+    for (const [k, v] of Object.entries(styles)) {
+      if (v && typeof v === "object") {
+        const copy = { ...v };
+        Object.defineProperty(copy, compiledStyleSymbol, { value: true, enumerable: false });
+        out[k] = copy;
+      } else {
+        out[k] = v;
+      }
+    }
+    return out as T;
+  });
+  return { calls, sent, compiledStyleSymbol, styleSheetCreate };
 });
 
 vi.mock("react-native", () => ({
   View: "View", Text: "Text", Pressable: "Pressable", TextInput: "TextInput", ActivityIndicator: "ActivityIndicator",
   SafeAreaView: "SafeAreaView", KeyboardAvoidingView: "KeyboardAvoidingView", Image: "Image", ScrollView: "ScrollView",
   Platform: { OS: "ios" },
-  StyleSheet: { hairlineWidth: 1 },
+  StyleSheet: { hairlineWidth: 1, create: host.styleSheetCreate },
   PanResponder: { create: () => ({ panHandlers: {} }) },
 }));
 
@@ -1258,5 +1272,43 @@ describe("native mobile canvas viewer", () => {
     const centerOverlay = renderer.root.find(n => n.props?.testID === "mobile-overlay-center");
     expect(centerOverlay.type).toBe("KeyboardAvoidingView");
     expect(centerOverlay.props.behavior).toBe("padding");
+  });
+
+  it("compiles pointerEvents 'box-none' through StyleSheet.create for MobileOverlay and mobile canvas overlays instead of inline styles", async () => {
+    expect(host.styleSheetCreate).toHaveBeenCalled();
+
+    const renderer = await mount({});
+    await act(async () => { renderer.root.find(n => isPressable(n) && n.props.accessibilityLabel === "catalog").props.onPress(); });
+
+    const backdrop = renderer.root.find(n => n.props?.testID === "mobile-overlay-backdrop");
+    const rootStyle = backdrop.parent?.props?.style as Array<Record<PropertyKey, unknown>>;
+    expect(Array.isArray(rootStyle)).toBe(true);
+    expect(rootStyle[0]?.[host.compiledStyleSymbol]).toBe(true);
+    expect(rootStyle[0]?.pointerEvents).toBe("box-none");
+    expect("pointerEvents" in (rootStyle[1] ?? {})).toBe(false);
+
+    const sheetOverlay = renderer.root.find(n => n.props?.testID === "mobile-overlay-sheet");
+    const sheetStyle = sheetOverlay.props.style as Record<PropertyKey, unknown>;
+    expect(sheetStyle[host.compiledStyleSymbol]).toBe(true);
+    expect(sheetStyle.pointerEvents).toBe("box-none");
+
+    const capsule = renderer.root.find(n => n.props?.testID === "mobile-reading-capsule");
+    const capsuleStyle = capsule.props.style as Array<Record<PropertyKey, unknown>>;
+    expect(Array.isArray(capsuleStyle)).toBe(true);
+    expect(capsuleStyle[0]?.[host.compiledStyleSymbol]).toBe(true);
+    expect(capsuleStyle[0]?.pointerEvents).toBe("box-none");
+    expect("pointerEvents" in (capsuleStyle[1] ?? {})).toBe(false);
+
+    // Every rendered node using pointerEvents: "box-none" must come from StyleSheet.create, never a raw inline style object.
+    const allNodes = renderer.root.findAll(() => true);
+    for (const node of allNodes) {
+      const style = node.props?.style;
+      const entries = Array.isArray(style) ? style : [style];
+      for (const entry of entries) {
+        if (entry && typeof entry === "object" && (entry as Record<string, unknown>).pointerEvents === "box-none") {
+          expect((entry as Record<PropertyKey, unknown>)[host.compiledStyleSymbol]).toBe(true);
+        }
+      }
+    }
   });
 });
