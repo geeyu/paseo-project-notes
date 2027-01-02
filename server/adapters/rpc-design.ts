@@ -7,6 +7,9 @@ import {
   designLibraryListRpc,
   designLibraryStartDesignRpc,
   designLibraryUpdateMetaRpc,
+  designTemplateDeleteRpc,
+  designTemplateListRpc,
+  designTemplateSaveRpc,
   reportExportRpc,
   reportListRpc,
   reportShareConfigRpc,
@@ -16,6 +19,7 @@ import { t } from "../../shared/text";
 import { registerHandlers as registerCanvasHandlers } from "../canvas/handlers";
 import { keyFromDirectory } from "../canvas/paths";
 import { workspaceRoot } from "../canvas/workspace";
+import { parseDesignRef } from "../../shared/links";
 import { loadColdExport } from "../cold-loader";
 import { createBlankDesignInLibrary } from "../design-library";
 import { buildDesignLibraryView } from "../design-library-view";
@@ -85,6 +89,7 @@ export function registerDesignRpcs(container: PluginContainer): void {
     const result = await createBlankDesignInLibrary(input, {
       links,
       stateBus,
+      paseo,
     });
     if (paseo && result.taskIds.length > 0) {
       const idx = await links.snapshotIndex().catch(() => null);
@@ -150,6 +155,37 @@ export function registerDesignRpcs(container: PluginContainer): void {
       ...(theme ? { theme } : {}),
       ...(repoMode ? { repoMode } : {}),
     }, paseo);
+  });
+
+  handle(designTemplateListRpc, async (_input, { paseo }) => {
+    const { listDesignTemplates } = await loadColdExport({ paseo });
+    return listDesignTemplates();
+  });
+
+  handle(designTemplateSaveRpc, async (input, { paseo }) => {
+    const parsed = parseDesignRef(input.designId.trim());
+    if (!parsed) {
+      throw new Error(`Invalid designId "${input.designId}" (expected "<key>/<slug>")`);
+    }
+    const { saveDesignAsTemplate } = await loadColdExport({ paseo });
+    const template = await saveDesignAsTemplate({
+      designKey: parsed.key,
+      designSlug: parsed.slug,
+      templateId: input.templateId,
+      name: input.name,
+      ...(input.description !== undefined ? { description: input.description } : {}),
+      category: input.category,
+      ...(input.tags ? { tags: input.tags } : {}),
+    });
+    return { template };
+  });
+
+  handle(designTemplateDeleteRpc, async ({ templateId }, { paseo }) => {
+    const { deleteDesignTemplate } = await loadColdExport({ paseo });
+    return {
+      ok: true as const,
+      deleted: await deleteDesignTemplate({ templateId }),
+    };
   });
 
   handle(designLibraryCleanRpc, ({ key, slug }, { paseo }) =>

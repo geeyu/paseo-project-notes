@@ -3,13 +3,20 @@ import path from "node:path";
 import { MANIFEST_FILE } from "../../shared/canvas/design";
 import {
   entityBacklinksRpc,
+  entityDeleteViewRpc,
   entityGraphRpc,
   entityLinkMutateRpc,
+  entityListViewsRpc,
+  entityPortfolioRpc,
+  entityQueryViewRpc,
+  entitySaveViewRpc,
   entitySearchRpc,
   entityTimelineRpc,
+  taskForkDesignBranchRpc,
 } from "../../shared/entity-graph";
 import { designRef, parseDesignRef } from "../../shared/links";
 import { designLibraryRoot } from "../design-library";
+import { forkDesignBranchForTask } from "../services/task-design-synergy";
 import { pluginDataRoot } from "../store";
 import { openUnifiedDb } from "../unified-db";
 import type { PluginContainer } from "./container";
@@ -38,12 +45,24 @@ function assertDesignExists(key: string, slug: string): void {
  * Cross-Tree Relationship Graph, Live Relationship Editing, and Unified Node Activity Timeline RPCs.
  */
 export function registerEntityRpcs(container: PluginContainer): void {
-  const { handle, entityNodeProjection, links, stateBus, syncSpaceTaskStats } = container;
+  const { handle, entityNodeProjection, portfolioViews, links, stateBus, syncSpaceTaskStats } = container;
 
   handle(entitySearchRpc, input => entityNodeProjection.search(input));
   handle(entityBacklinksRpc, ({ uid }) => entityNodeProjection.getBacklinks(uid));
   handle(entityGraphRpc, input => entityNodeProjection.getGraph(input));
   handle(entityTimelineRpc, input => entityNodeProjection.getTimeline(input));
+  handle(entityPortfolioRpc, input => portfolioViews.buildPortfolioRollup(input));
+  handle(entityListViewsRpc, () => ({ views: portfolioViews.listViews() }));
+  handle(entitySaveViewRpc, async input => ({ view: await portfolioViews.saveView(input) }));
+  handle(entityDeleteViewRpc, async ({ id }) => ({ ok: true as const, deleted: await portfolioViews.deleteView(id) }));
+  handle(entityQueryViewRpc, input => portfolioViews.queryView(input));
+  handle(taskForkDesignBranchRpc, input =>
+    forkDesignBranchForTask(
+      { links, stateBus, onEntityDirty: () => entityNodeProjection.markDirty() },
+      input,
+      "user",
+    ),
+  );
 
   handle(entityLinkMutateRpc, async (input, { paseo }) => {
     const { action, relation, role } = input;

@@ -10,7 +10,7 @@ import { normalizeCoreDesignState, type DesignArchetype } from "../shared/canvas
 import { inferDesignIntent, type DesignIntentFocus } from "../shared/canvas/intent";
 import { UI_TOKEN_THEME_META, type UiTokenTheme } from "../shared/canvas/themes";
 import type { DesignLibraryCreateBlankOutput, DesignLibraryEntryView } from "../shared/report";
-import { designLibraryCleanRpc, designLibraryCreateBlankRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
+import { designLibraryCleanRpc, designLibraryCreateBlankRpc, designLibraryStartDesignRpc, designLibraryUpdateMetaRpc, designTemplateListRpc } from "../shared/report-rpc";
 import { launchOptionsRpc } from "../shared/launch";
 import { INBOX_PROJECT_ID, type BoardItem } from "../shared/board";
 import { sanitizeDesignLabel, sanitizeDisplayTitle } from "../shared/display-labels";
@@ -549,6 +549,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   const queryClient = useQueryClient();
   const startDesign = useRpc(designLibraryStartDesignRpc);
   const createBlank = useRpc(designLibraryCreateBlankRpc);
+  const listTemplatesRpc = useRpc(designTemplateListRpc);
   const optionsRpc = useRpc(launchOptionsRpc);
   const prefilledManualTitle = useMemo(() => {
     const direct = initialTitle?.trim();
@@ -560,6 +561,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   const [manualTitle, setManualTitle] = useState(prefilledManualTitle);
   const [manualBoardTitle, setManualBoardTitle] = useState("");
   const [manualArchetype, setManualArchetype] = useState<DesignArchetype>("ui");
+  const [manualTemplateId, setManualTemplateId] = useState<string | null>(null);
   const [manualTaskIds, setManualTaskIds] = useState<string[]>(() => (defaultNoteId ? [defaultNoteId] : []));
   const [manualTaskPickerOpen, setManualTaskPickerOpen] = useState(false);
   const [brief, setBrief] = useState(initialBrief ?? "");
@@ -583,6 +585,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
     setManualTitle(prefilledManualTitle);
     setManualBoardTitle("");
     setManualArchetype("ui");
+    setManualTemplateId(null);
     setManualTaskIds(defaultNoteId ? [defaultNoteId] : []);
     setManualTaskPickerOpen(false);
     setBrief(initialBrief ?? ""); setArchetypeOverride("auto"); setFocusOverride(null); setThemeOverride(null); setPureDraw(false); setPureDrawTouched(false); setPoolId(defaultPoolId); setNoteId(defaultNoteId ?? null); setProfileId(null); setAgentOpen(false); setTaskPickerOpen(false); setTaskSearch(""); setAdvancedOpen(false); setBusy(false); setError(null);
@@ -602,6 +605,16 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
     if (selectedPool) return selectedPool.repoIds?.[0] ?? "";
     return pools.find(pool => pool.repoIds?.length)?.repoIds?.[0] ?? "";
   }, [selectedPool, pools]);
+  const templatesQuery = useQuery({
+    queryKey: queryKeys.designTemplates(resolvedHostId),
+    enabled: open && createMode === "manual",
+    retry: false,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+    queryFn: () => listTemplatesRpc({}),
+  });
+  const availableTemplates = templatesQuery.data?.templates ?? [];
+
   const options = useQuery({
     queryKey: queryKeys.launchOptions(resolvedHostId, currentLanguage(), repoId ? `design-gallery:${repoId}` : "design-gallery"),
     enabled: open && createMode === "ai",
@@ -696,6 +709,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
       const created = await createBlank({
         title: cleanTitle,
         archetype: manualArchetype,
+        ...(manualTemplateId ? { templateId: manualTemplateId } : {}),
         poolId,
         ...(manualTaskIds.length > 0 ? { taskIds: manualTaskIds } : {}),
         ...(boardTitle ? { initialArtboardTitle: boardTitle } : {}),
@@ -1001,6 +1015,18 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
               onChangeText={setManualBoardTitle}
               placeholder={t("vNext.manualBoardPlaceholder")}
             />
+            <View style={{ gap: space.xs }}>
+              <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("entityGraph.templatePickerLabel")}</Text>
+              <View testID="new-design-template-picker" style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>
+                {chip("manual-tpl:blank", t("entityGraph.templateBlank"), manualTemplateId === null, () => setManualTemplateId(null))}
+                {availableTemplates.map(tpl =>
+                  chip(`manual-tpl:${tpl.id}`, tpl.name, manualTemplateId === tpl.id, () => {
+                    setManualTemplateId(tpl.id);
+                    setManualArchetype(tpl.archetype);
+                  }),
+                )}
+              </View>
+            </View>
             <View style={{ gap: space.xs }}>
               <Text style={{ color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "500" }}>{t("designGallery.archetypeLabel")}</Text>
               <View style={{ flexDirection: "row", flexWrap: "wrap", gap: space.xs }}>

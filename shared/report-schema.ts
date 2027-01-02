@@ -714,6 +714,7 @@ export const designLibraryCreateBlankInputSchema = /* @__PURE__ */ (() => z.obje
   title: z.string().trim().min(1).max(200),
   description: z.string().max(4000).optional(),
   archetype: designArchetypeSchema.default("ui"),
+  templateId: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/).optional(),
   poolId: z.string().max(512).nullable().optional(),
   taskIds: z.array(z.string().max(160)).max(50).optional(),
   initialArtboardTitle: z.string().trim().min(1).max(120).optional(),
@@ -728,5 +729,49 @@ export const designLibraryCreateBlankOutputSchema = /* @__PURE__ */ (() => z.obj
   poolId: z.string().max(512).nullable(),
   taskIds: z.array(z.string().max(160)),
   versionId: z.string(),
+  templateId: z.string().optional(),
+  initialArtboardId: z.string().optional(),
+  artboards: z.array(z.object({
+    id: z.string(),
+    title: z.string(),
+    file: z.string(),
+    width: z.number().optional(),
+    height: z.number().optional(),
+  })).optional(),
 }))();
 export type DesignLibraryCreateBlankOutput = z.infer<typeof designLibraryCreateBlankOutputSchema>;
+
+export const designTemplateIdSchema = /* @__PURE__ */ (() => z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/))();
+
+export const designTemplateCategorySchema = /* @__PURE__ */ (() => z.enum([
+  "architecture",
+  "api",
+  "mobile",
+  "dashboard",
+  "custom",
+]))();
+export type DesignTemplateCategory = z.infer<typeof designTemplateCategorySchema>;
+
+export const designTemplateMetaSchema = /* @__PURE__ */ (() => z.object({
+  id: designTemplateIdSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(300),
+  archetype: designArchetypeSchema,
+  category: designTemplateCategorySchema,
+  theme: uiTokenThemeSchema.optional(),
+  artboardCount: z.number().int().min(1).max(24),
+  tags: z.array(z.string().max(32)).max(12).default([]),
+  source: z.enum(["builtin", "local"]),
+  updatedAt: z.string().optional(),
+}))();
+export type DesignTemplateMeta = z.infer<typeof designTemplateMetaSchema>;
+
+export const designTemplateSaveInputSchema = /* @__PURE__ */ (() => z.object({
+  designId: z.string().min(1).max(260),
+  templateId: designTemplateIdSchema,
+  name: z.string().trim().min(1).max(80),
+  description: z.string().max(300).optional(),
+  category: designTemplateCategorySchema.default("custom"),
+  tags: z.array(z.string().trim().min(1).max(32)).max(12).optional(),
+}))();
+export type DesignTemplateSaveInput = z.infer<typeof designTemplateSaveInputSchema>;

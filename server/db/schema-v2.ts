@@ -55,6 +55,21 @@ CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
 );
 `;
 
+export const SAVED_VIEWS_DDL = `
+CREATE TABLE IF NOT EXISTS saved_views (
+  id TEXT PRIMARY KEY,
+  name TEXT NOT NULL,
+  layout TEXT NOT NULL CHECK(layout IN ('list', 'tree', 'board', 'canvas')),
+  filters_json TEXT NOT NULL DEFAULT '{}',
+  pinned INTEGER NOT NULL DEFAULT 0,
+  sort_order INTEGER NOT NULL DEFAULT 0,
+  created_at TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_saved_views_order ON saved_views(pinned DESC, sort_order ASC, updated_at DESC);
+`;
+
 export const SCHEMA_V2_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
@@ -353,4 +368,5 @@ CREATE TABLE IF NOT EXISTS domain_events (
 
 CREATE INDEX IF NOT EXISTS idx_domain_events_agg ON domain_events(aggregate_type, aggregate_id, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_domain_events_type ON domain_events(event_type, seq DESC);
-${ENTITIES_FTS_DDL}`;
+${ENTITIES_FTS_DDL}
+${SAVED_VIEWS_DDL}`;

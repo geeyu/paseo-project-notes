@@ -29,6 +29,7 @@ const harness = vi.hoisted(() => {
 });
 
 vi.mock("react-native", () => ({
+  ActivityIndicator: "ActivityIndicator",
   View: "View",
   Text: "Text",
   Pressable: "Pressable",
@@ -66,14 +67,21 @@ vi.mock("@getpaseo/plugin/client/ui", () => ({
   Icon: "Icon",
   ScrollView: forwardRef(({ children, ...props }: { children?: ReactNode }, _ref) => createElement("ScrollView", props, children)),
   TextInput: forwardRef((props: Record<string, unknown>, _ref) => createElement("TextInput", props)),
-  Modal: ({ open, children, ...props }: { open?: boolean; children?: ReactNode }) =>
-    open ? createElement("Modal", props, children) : null,
+  Modal: Object.assign(
+    ({ open, children, ...props }: { open?: boolean; children?: ReactNode }) =>
+      open ? createElement("Modal", props, children) : null,
+    {
+      Content: ({ children, ...props }: { children?: ReactNode }) =>
+        createElement("ModalContent", props, children),
+    },
+  ),
   useToast: () => harness.toast,
 }));
 
 const { GlobalEntitySearchModal } = await import("../client/entity/global-entity-search-modal");
 const { CrossTreeGraphModal } = await import("../client/entity/cross-tree-graph-modal");
 const { EntityBacklinksPanel } = await import("../client/entity/entity-backlinks-panel");
+const { PortfolioViewsModal } = await import("../client/entity/portfolio-views-modal");
 
 const theme: PluginTheme = {
   isDark: true,
@@ -367,5 +375,141 @@ describe("v0.26 Pillar 2 UI (Global Cmd+K Search, Cross-Tree Graph & Backlinks/T
       openGraphBtn!.props.onPress();
     });
     expect(openedGraph).toEqual([TASK_NODE.uid]);
+  });
+
+  it("PortfolioViewsModal renders portfolio health rollup, switches to Saved Views, and saves a custom view", async () => {
+    harness.rpcHandlers.set("project-notes.entity.portfolio", () => ({
+      generatedAt: "2027-01-02T09:00:00Z",
+      summary: {
+        totalProjects: 1,
+        blockedProjects: 1,
+        atRiskProjects: 0,
+        healthyProjects: 0,
+        totalActiveTasks: 2,
+        totalDoneTasks: 2,
+        overallCompletionRate: 50,
+        totalDesigns: 1,
+        approvedDesigns: 1,
+        totalBlockingDecisions: 1,
+        totalEvidence: 2,
+      },
+      projects: [
+        {
+          poolId: "pool:core",
+          poolName: "Core Platform",
+          color: "blue",
+          repoCount: 1,
+          activeSpaceCount: 1,
+          taskCounts: { inbox: 0, todo: 1, doing: 1, done: 2, total: 4, overdue: 0, completionRate: 50 },
+          designCounts: { drafting: 0, inReview: 0, approved: 1, total: 1 },
+          blockingDecisions: [
+            {
+              uid: DECISION_NODE.uid,
+              designId: "dsn-12345678/arch-roadmap",
+              designKey: "dsn-12345678",
+              designSlug: "arch-roadmap",
+              designTitle: "架构演进路线图",
+              decisionId: "d-store01",
+              title: "保留分库 + EntityNode 投影",
+              updatedAt: "2027-01-02T08:00:00Z",
+            },
+          ],
+          evidenceCount: 2,
+          latestEvidence: [
+            { kind: "baseline", title: "架构演进路线图 (v1.0)", ref: "dsn-12345678/arch-roadmap@v1.0", entityUid: DESIGN_NODE.uid, updatedAt: "2027-01-02T08:00:00Z" },
+          ],
+          health: "blocked",
+          healthReasons: ["1 项阻塞决策待拍板"],
+          updatedAt: "2027-01-02T09:00:00Z",
+        },
+      ],
+    }));
+    harness.rpcHandlers.set("project-notes.entity.views.list", () => ({
+      views: [
+        {
+          id: "builtin-blocking-decisions",
+          name: "待拍板决策",
+          layout: "list",
+          filters: { kinds: ["decision"], statuses: ["open"] },
+          pinned: true,
+          sortOrder: -30,
+          builtin: true,
+          createdAt: "2027-01-01T00:00:00Z",
+          updatedAt: "2027-01-01T00:00:00Z",
+        },
+      ],
+    }));
+    harness.rpcHandlers.set("project-notes.entity.views.query", () => ({
+      layout: "list",
+      total: 1,
+      items: [TASK_NODE],
+      lanes: [{ key: "active", label: "进行中", items: [TASK_NODE] }],
+      tree: [{ node: TASK_NODE, depth: 0, parentUid: null }],
+      edges: [],
+      generatedAt: "2027-01-02T09:00:00Z",
+    }));
+    harness.rpcHandlers.set("project-notes.entity.views.save", input => ({
+      view: {
+        id: "view-custom1",
+        name: (input as { name: string }).name,
+        layout: (input as { layout: "list" }).layout,
+        filters: {},
+        pinned: false,
+        sortOrder: 0,
+        builtin: false,
+        createdAt: "2027-01-02T09:00:00Z",
+        updatedAt: "2027-01-02T09:00:00Z",
+      },
+    }));
+
+    const selected: EntityNode[] = [];
+    let renderer!: ReactTestRenderer;
+    await act(async () => {
+      renderer = create(
+        createElement(
+          QueryClientProvider,
+          { client: qc },
+          createElement(PortfolioViewsModal, {
+            theme,
+            hostId: "h1",
+            open: true,
+            compact: false,
+            onClose: () => {},
+            onSelectNode: node => selected.push(node),
+          }),
+        ),
+      );
+      renderers.push(renderer);
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+
+    expect(findByTestId(renderer.root, "portfolio-project-pool:core")).not.toBeNull();
+    const decBtn = findByTestId(renderer.root, "portfolio-decision-d-store01");
+    expect(decBtn).not.toBeNull();
+    await act(async () => {
+      decBtn!.props.onPress();
+    });
+    expect(selected).toHaveLength(1);
+    expect(selected[0]!.kind).toBe("decision");
+
+    const viewsTab = findByTestId(renderer.root, "portfolio-tab-views");
+    await act(async () => {
+      viewsTab!.props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(findByTestId(renderer.root, `saved-view-node-${TASK_NODE.uid}`)).not.toBeNull();
+    const nameInput = findByTestId(renderer.root, "saved-views-name-input");
+    await act(async () => {
+      nameInput!.props.onChangeText("我的核心任务");
+    });
+    const saveBtn = findByTestId(renderer.root, "saved-views-save-btn");
+    await act(async () => {
+      saveBtn!.props.onPress();
+      await Promise.resolve();
+      await Promise.resolve();
+    });
+    expect(harness.rpcCalls.some(c => c.name === "project-notes.entity.views.save")).toBe(true);
   });
 });

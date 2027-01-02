@@ -88,6 +88,7 @@ export interface BoardToolbarProps {
   onOpenMore: () => void;
   onOpenEntitySearch?: () => void;
   onOpenEntityGraph?: () => void;
+  onOpenPortfolioViews?: () => void;
   boardLayout?: boolean;
   onChangeBoardLayout?: (board: boolean) => void;
 }
@@ -211,6 +212,7 @@ export function BoardToolbar({
   onOpenMore,
   onOpenEntitySearch,
   onOpenEntityGraph,
+  onOpenPortfolioViews,
   boardLayout,
   onChangeBoardLayout,
 }: BoardToolbarProps) {
@@ -275,6 +277,16 @@ export function BoardToolbar({
       ) : null}
     </Pressable>
   );
+  const portfolioButton = onOpenPortfolioViews ? (
+    <IconButton
+      theme={theme}
+      testID="toolbar-portfolio-btn"
+      icon="LayoutDashboard"
+      compact={compact}
+      label={t("entityGraph.portfolioTrigger")}
+      onPress={onOpenPortfolioViews}
+    />
+  ) : null;
   const graphButton = onOpenEntityGraph ? (
     <IconButton
       theme={theme}
@@ -470,6 +482,7 @@ export function BoardToolbar({
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, flexShrink: 0, marginLeft: "auto" as never }}>
         {cmdKButton}
+        {portfolioButton}
         {graphButton}
         {boardLayoutToggle}
         {isSpacesView ? null : filterButton}

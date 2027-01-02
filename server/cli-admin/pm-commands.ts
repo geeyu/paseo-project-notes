@@ -7,7 +7,7 @@ import type { Command } from "commander";
 import { z } from "zod";
 import { UI_TOKEN_THEMES } from "../../shared/admin-contract";
 import { designArchetypeSchema } from "../../shared/canvas/design";
-import { entityNodeKindSchema } from "../../shared/entity-graph-schema";
+import { entityNodeKindSchema, savedViewLayoutSchema } from "../../shared/entity-graph-schema";
 import { LINK_RELATION_ENDPOINTS, linkEntityTypeSchema, linkRelationSchema, linkRoleSchema, type LinkEdge } from "../../shared/links";
 import { statusSchema, workTypeSchema } from "../../shared/schema";
 import { poolColorSchema } from "../../shared/taxonomy-schema";
@@ -15,7 +15,9 @@ import { t } from "../../shared/text";
 import { getAdminSchemaManifest } from "../admin-service";
 import { formatDoctorReport, runDataDoctor } from "../doctor";
 import { EntityNodeProjection } from "../projections/entity-node-projection";
+import { PortfolioViewsService } from "../projections/portfolio-views";
 import { StateReconciler } from "../reconciler";
+import { forkDesignBranchForTask } from "../services/task-design-synergy";
 import { runLegacyTaskCleanup } from "../store/legacy-cleanup";
 import {
   CliError, formatIdeaRows, formatJson, formatLinkRows, formatProjectRows, formatPromptRows,
@@ -60,6 +62,7 @@ export const PM_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
       { name: "status", values: ["id", "status", "auto-summary", "request-id", "workspace"], flags: ["force"] },
       { name: "done", values: ["id", "auto-summary", "request-id", "workspace"], flags: ["force"] },
       { name: "reparent", values: ["id", "parent", "target-sibling", "request-id", "workspace"], flags: ["no-parent", "promote", "demote"] },
+      { name: "fork-design", values: ["id", "design", "branch", "from-version", "label", "note", "workspace"] },
       { name: "delete", values: ["id", "request-id", "workspace"] },
       { name: "restore", values: ["id", "request-id", "workspace"] },
       { name: "help" },
@@ -110,6 +113,8 @@ export const PM_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
       { name: "graph", values: ["focus", "pool", "project", "limit"], flags: ["all", "include-archived"] },
       { name: "timeline", values: ["uid", "pool", "project", "limit"] },
       { name: "reconcile" },
+      { name: "portfolio", flags: ["no-unassigned"] },
+      { name: "views", values: ["id", "name", "layout", "kinds", "statuses", "tags", "pool", "project", "query", "limit"], flags: ["pinned"] },
       { name: "help" },
     ],
   },
@@ -128,13 +133,14 @@ export const PM_SUBCOMMAND_HELP: Record<string, string> = {
   update <projectId> [--name <name>] [--color <c>] [--repos id1,id2] [--json]
   delete <projectId> [--json]
   ensure-space [--workspace <id>] [--pool <id>] [--name <name>] [--color <c>] [--repos id1,id2] [--confidence high|low] [--reason <text>] [--json]`,
-  task: `Usage: notes task <ls|show|create|update|status|done|reparent|delete|restore> [options]
+  task: `Usage: notes task <ls|show|create|update|status|done|reparent|fork-design|delete|restore> [options]
   ls [--project <poolId>] [--status inbox|todo|doing|done] [--work-type requirement|bug|chore] [--workspace <id>] [--query <text>] [--all|--include-done] [--trash] [--limit N] [--json]
   show <taskId> [--history] [--json]
   create --title <title> [--parent <parentId>] [--body <text>|--body-file <path|->] [--project <poolId>] [--repo <id>] [--work-type requirement|bug|chore] [--status inbox|todo|doing|done] [--auto-summary <text>] [--high] [--pinned] [--due <date>] [--tags a,b] [--link-design ref1,ref2] [--no-bind-space] [--json]
   update <taskId> [--title ...] [--parent <id>|--no-parent] [--body ...] [--project ...] [--repo ...] [--status ...] [--work-type ...] [--auto-summary <text>] [--high|--normal] [--pinned|--no-pinned] [--due ...|--no-due] [--tags ...] [--force] [--json]
   status <taskId> <inbox|todo|doing|done> [--auto-summary <text>] [--force] [--json]
   reparent <taskId> [--parent <parentId>|--no-parent|--promote|--demote [--target-sibling <id>]] [--json]
+  fork-design <taskId> [--design <designId|slug>] [--branch <name>] [--from-version <versionId>] [--label <text>] [--note <text>] [--json]
   done <taskId> [--auto-summary <text>] [--force] [--json]
   delete|restore <taskId> [--json]`,
   idea: `Usage: notes idea <ls|show|add|archive|to-task|to-design> [options]
@@ -159,10 +165,12 @@ export const PM_SUBCOMMAND_HELP: Record<string, string> = {
   ls [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]
   add --relation <rel> --from <id> --to <id> [--from-type <t>] [--to-type <t>] [--role primary|reference] [--json]
   rm [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]`,
-  entity: `Usage: notes entity <search|backlinks|graph|timeline|reconcile> [options]
+  entity: `Usage: notes entity <search|backlinks|graph|timeline|portfolio|views|reconcile> [options]
   search [query] [--kinds task,design,space,decision,prompt] [--pool <id>] [--limit N] [--json]
   backlinks <uid> [--json]
   graph [focusUid] [--pool <id>] [--all] [--limit N] [--json]
+  portfolio [--no-unassigned] [--json]
+  views <list|save|delete|query> [options] [--json]
   timeline [uid] [--pool <id>] [--limit N] [--json]
   reconcile [--json]`,
   migrate: `Usage: notes migrate [--dry-run|--apply] [--json]
@@ -358,6 +366,21 @@ async function runTaskCommand(args: ParsedArgs, { service, ctx, deps, emit, read
       ...(targetSiblingId !== undefined ? { targetSiblingId } : {}), requestId: v("request-id"),
     }, ctx) as { parentId?: string | null };
     emit(`Reparented task ${id} -> ${data.parentId ?? "(root)"}`, data);
+  } else if (action === "fork-design") {
+    const taskId = optId(args, "task fork-design", "<taskId>");
+    const res = await forkDesignBranchForTask(
+      { links: service.links, env: deps.env },
+      {
+        taskId,
+        ...(has("design") ? { designId: v("design") } : {}),
+        ...(has("branch") ? { branch: v("branch") } : {}),
+        ...(has("from-version") ? { fromVersionId: v("from-version") } : {}),
+        ...(has("label") ? { label: v("label") } : {}),
+        ...(has("note") ? { note: v("note") } : {}),
+      },
+      "user",
+    );
+    emit(`Forked design ${res.designId} branch "${res.branch}" (${res.versionId}) for task ${res.taskId}`, res);
   } else if (action === "delete" || action === "restore") {
     const id = optId(args, `task ${action}`, "<taskId>");
     emit(`Task ${id} ${action}d`, await service.mutateTask({ action, id, requestId: v("request-id") }, ctx));
@@ -545,6 +568,82 @@ async function runEntityCommand(args: ParsedArgs, { deps, emit }: AdminCommandCo
       res,
     );
     return res.ok ? 0 : 1;
+  }
+  if (action === "portfolio") {
+    const pv = new PortfolioViewsService({ entityNodeProjection: projection, env: deps.env });
+    const res = await pv.buildPortfolioRollup({ includeUnassigned: !args.flags.has("no-unassigned") });
+    const lines = [
+      `Portfolio (${res.summary.totalProjects} projects: blocked=${res.summary.blockedProjects}, at_risk=${res.summary.atRiskProjects}, healthy=${res.summary.healthyProjects}, blockingDecisions=${res.summary.totalBlockingDecisions}, evidence=${res.summary.totalEvidence})`,
+      ...res.projects.map(p => `  [${p.health}] ${p.poolName}: tasks=${p.taskCounts.done}/${p.taskCounts.total} (${p.taskCounts.completionRate}%), designs=${p.designCounts.total}, blocking=${p.blockingDecisions.length}, evidence=${p.evidenceCount}`),
+    ];
+    emit(lines.join("\n"), res);
+    return 0;
+  }
+  if (action === "views") {
+    const pv = new PortfolioViewsService({ entityNodeProjection: projection, env: deps.env });
+    const sub = args.positionals[1] ?? "list";
+    if (sub === "list" || sub === "ls") {
+      const views = pv.listViews();
+      emit(views.map(item => `[${item.layout}] ${item.id}\t${item.name}${item.builtin ? " (builtin)" : ""}`).join("\n"), { views });
+      return 0;
+    }
+    if (sub === "save") {
+      const name = reqArg(args.values.get("name") ?? args.positionals[2], "entity views save", "--name <name>");
+      const layout = savedViewLayoutSchema.parse(args.values.get("layout") ?? "list");
+      const rawKinds = args.values.get("kinds") ? splitCsv(args.values.get("kinds")) : undefined;
+      const kinds = rawKinds?.length ? rawKinds.map(k => entityNodeKindSchema.parse(k)) : undefined;
+      const statuses = args.values.get("statuses") ? splitCsv(args.values.get("statuses")) : undefined;
+      const tags = args.values.get("tags") ? splitCsv(args.values.get("tags")) : undefined;
+      const poolIds = poolId ? [poolId] : undefined;
+      const query = args.values.get("query");
+      const view = await pv.saveView({
+        ...(args.values.has("id") ? { id: args.values.get("id") } : {}),
+        name,
+        layout,
+        pinned: args.flags.has("pinned"),
+        filters: {
+          ...(kinds ? { kinds } : {}),
+          ...(statuses ? { statuses } : {}),
+          ...(tags ? { tags } : {}),
+          ...(poolIds ? { poolIds } : {}),
+          ...(query ? { query } : {}),
+        },
+      });
+      emit(`Saved view ${view.id} (${view.name}, layout=${view.layout})`, { view });
+      return 0;
+    }
+    if (sub === "delete" || sub === "rm") {
+      const id = reqArg(args.positionals[2] ?? args.values.get("id"), "entity views delete", "<viewId>");
+      const deleted = await pv.deleteView(id);
+      emit(deleted ? `Deleted view ${id}` : `View ${id} not found`, { ok: true, deleted });
+      return 0;
+    }
+    if (sub === "query") {
+      const viewId = args.values.get("id") ?? args.positionals[2];
+      const layout = args.values.has("layout") ? savedViewLayoutSchema.parse(args.values.get("layout")) : undefined;
+      const rawKinds = args.values.get("kinds") ? splitCsv(args.values.get("kinds")) : undefined;
+      const kinds = rawKinds?.length ? rawKinds.map(k => entityNodeKindSchema.parse(k)) : undefined;
+      const statuses = args.values.get("statuses") ? splitCsv(args.values.get("statuses")) : undefined;
+      const tags = args.values.get("tags") ? splitCsv(args.values.get("tags")) : undefined;
+      const poolIds = poolId ? [poolId] : undefined;
+      const query = args.values.get("query");
+      const limit = args.values.has("limit") ? z.coerce.number().int().min(1).max(200).parse(args.values.get("limit")) : 120;
+      const res = await pv.queryView({
+        ...(viewId ? { viewId } : {}),
+        ...(layout ? { layout } : {}),
+        filters: {
+          ...(kinds ? { kinds } : {}),
+          ...(statuses ? { statuses } : {}),
+          ...(tags ? { tags } : {}),
+          ...(poolIds ? { poolIds } : {}),
+          ...(query ? { query } : {}),
+        },
+        limit,
+      });
+      emit(`View (${res.layout}): ${res.total} item(s), ${res.lanes.length} lane(s), ${res.edges.length} edge(s)`, res);
+      return 0;
+    }
+    throw new CliError(t("cli.adminUnknownAction", { command: "entity views", action: sub }));
   }
   throw new CliError(t("cli.adminUnknownAction", { command: "entity", action }));
 }

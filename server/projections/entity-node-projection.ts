@@ -780,6 +780,7 @@ export class EntityNodeProjection {
     kinds?: readonly EntityNodeKind[];
     poolId?: string | null;
     limit?: number;
+    allowLargeLimit?: boolean;
     skipSync?: boolean;
   } = {}): Promise<{ query: string; tookMs: number; total: number; items: EntityNode[] }> {
     if (!input.skipSync) {
@@ -791,7 +792,8 @@ export class EntityNodeProjection {
     const rawQuery = (input.query ?? "").replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
     const needle = rawQuery.toLocaleLowerCase();
     const terms = needle ? needle.split(/\s+/).filter(Boolean) : [];
-    const limit = Math.max(1, Math.min(100, input.limit ?? 40));
+    const maxLimit = input.allowLargeLimit ? 500 : 100;
+    const limit = Math.max(1, Math.min(maxLimit, input.limit ?? 40));
     const kindSet = input.kinds?.length ? new Set(input.kinds) : null;
     const targetPool = input.poolId ? normalizePoolId(input.poolId) : null;
 

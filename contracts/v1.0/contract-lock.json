@@ -1,0 +1,338 @@
+{
+  "contractVersion": "1.0.0",
+  "pluginVersion": "1.0.0",
+  "mcpToolCount": 12,
+  "mcpTools": [
+    {
+      "name": "design_check",
+      "schemaSha256": "6fab5d81881c7e888fb27507",
+      "discriminators": []
+    },
+    {
+      "name": "design_create",
+      "schemaSha256": "73377022cd2bb3debcaf6bfb",
+      "discriminators": []
+    },
+    {
+      "name": "design_mutate",
+      "schemaSha256": "f87d7968526ea655aff2d0c5",
+      "discriminators": [
+        "add_decision",
+        "add_reference",
+        "add_report",
+        "converge_decision",
+        "fork_version",
+        "record_change",
+        "rename",
+        "resolve_comments",
+        "save_version",
+        "set_primary_version",
+        "set_tweaks",
+        "switch_version"
+      ]
+    },
+    {
+      "name": "design_share",
+      "schemaSha256": "f9e7c8db5918d69e87374e74",
+      "discriminators": [
+        "list",
+        "publish",
+        "stop"
+      ]
+    },
+    {
+      "name": "design_transition",
+      "schemaSha256": "05ac3a47f9071eb9a258b134",
+      "discriminators": []
+    },
+    {
+      "name": "pm_get",
+      "schemaSha256": "07b8c6685e91b204058930a7",
+      "discriminators": []
+    },
+    {
+      "name": "pm_idea_prompt",
+      "schemaSha256": "f5699f2521d3f20c1115afed",
+      "discriminators": [
+        "idea_archive",
+        "idea_create",
+        "idea_to_design",
+        "idea_to_task",
+        "prompt_create",
+        "prompt_delete",
+        "prompt_render",
+        "prompt_update"
+      ]
+    },
+    {
+      "name": "pm_link",
+      "schemaSha256": "4281087f22c4383d60df4a9b",
+      "discriminators": [
+        "link",
+        "list",
+        "sync_space_to_task",
+        "unlink"
+      ]
+    },
+    {
+      "name": "pm_overview",
+      "schemaSha256": "4fe2df8415cf8b5df71138ed",
+      "discriminators": []
+    },
+    {
+      "name": "pm_project",
+      "schemaSha256": "2ea902e86abf982013e15d20",
+      "discriminators": [
+        "create",
+        "delete",
+        "ensure_space",
+        "update"
+      ]
+    },
+    {
+      "name": "pm_query",
+      "schemaSha256": "8554a74addcfe9c7df16ba0b",
+      "discriminators": []
+    },
+    {
+      "name": "pm_task",
+      "schemaSha256": "df6faa0ef91331d0464269cc",
+      "discriminators": [
+        "create",
+        "delete",
+        "reparent",
+        "restore",
+        "transition",
+        "update"
+      ]
+    }
+  ],
+  "cliCommands": {
+    "cleanup": [],
+    "design": [
+      "archive",
+      "check",
+      "create",
+      "delivered",
+      "help",
+      "implementing",
+      "ls",
+      "rename",
+      "share",
+      "show",
+      "start-revision",
+      "submit-review",
+      "templates",
+      "unarchive"
+    ],
+    "doctor": [],
+    "entity": [
+      "backlinks",
+      "graph",
+      "help",
+      "portfolio",
+      "reconcile",
+      "search",
+      "timeline",
+      "views"
+    ],
+    "idea": [
+      "add",
+      "archive",
+      "help",
+      "ls",
+      "show",
+      "to-design",
+      "to-task"
+    ],
+    "link": [
+      "add",
+      "help",
+      "ls",
+      "rm"
+    ],
+    "mcp": [],
+    "meta": [
+      "help",
+      "schema"
+    ],
+    "migrate": [],
+    "overview": [],
+    "project": [
+      "create",
+      "delete",
+      "ensure-space",
+      "help",
+      "ls",
+      "show",
+      "update"
+    ],
+    "prompt": [
+      "create",
+      "delete",
+      "help",
+      "ls",
+      "render",
+      "show",
+      "update"
+    ],
+    "reconcile": [],
+    "setup": [],
+    "space": [
+      "help",
+      "ls",
+      "show",
+      "sync-designs"
+    ],
+    "task": [
+      "create",
+      "delete",
+      "done",
+      "fork-design",
+      "help",
+      "ls",
+      "reparent",
+      "restore",
+      "show",
+      "status",
+      "update"
+    ]
+  },
+  "cliSchemaSha256": "cdc78a0b269c44a95149b262",
+  "rpcContracts": [
+    "project-notes.bind-new-note",
+    "project-notes.bind-workspace",
+    "project-notes.bindable-workspaces",
+    "project-notes.canvas.add_comment",
+    "project-notes.canvas.add_manual_artboard",
+    "project-notes.canvas.approve_design",
+    "project-notes.canvas.delete_comment",
+    "project-notes.canvas.delete_design",
+    "project-notes.canvas.delete_manual_artboard",
+    "project-notes.canvas.discard_revision",
+    "project-notes.canvas.edit_text",
+    "project-notes.canvas.export_design",
+    "project-notes.canvas.fork_version",
+    "project-notes.canvas.get-artboard-source",
+    "project-notes.canvas.get_design",
+    "project-notes.canvas.get_design_version",
+    "project-notes.canvas.get_report",
+    "project-notes.canvas.handoff_design",
+    "project-notes.canvas.import_design",
+    "project-notes.canvas.list_designs",
+    "project-notes.canvas.mark_comments_sent",
+    "project-notes.canvas.move_artboard",
+    "project-notes.canvas.move_element",
+    "project-notes.canvas.publish_design",
+    "project-notes.canvas.rename_design",
+    "project-notes.canvas.reopen_decision",
+    "project-notes.canvas.resolve_decision",
+    "project-notes.canvas.run_gate",
+    "project-notes.canvas.save_artboard_content",
+    "project-notes.canvas.save_tweaks",
+    "project-notes.canvas.save_version",
+    "project-notes.canvas.set_primary_version",
+    "project-notes.canvas.start_revision",
+    "project-notes.canvas.submit_review",
+    "project-notes.canvas.switch_version",
+    "project-notes.canvas.sync_revision_to_dev",
+    "project-notes.canvas.undo_reconcile",
+    "project-notes.canvas.update_comment",
+    "project-notes.canvas.update_manual_artboard",
+    "project-notes.composer.attachments",
+    "project-notes.composer.capabilities",
+    "project-notes.composer.search",
+    "project-notes.dashboard",
+    "project-notes.deferred.cancel",
+    "project-notes.deferred.enqueue",
+    "project-notes.deferred.list",
+    "project-notes.deferred.resume",
+    "project-notes.deferred.send",
+    "project-notes.design-library.clean",
+    "project-notes.design-library.create-blank",
+    "project-notes.design-library.list",
+    "project-notes.design-library.start-design",
+    "project-notes.design-library.update-meta",
+    "project-notes.design-status",
+    "project-notes.design.templates.delete",
+    "project-notes.design.templates.list",
+    "project-notes.design.templates.save",
+    "project-notes.entity.backlinks",
+    "project-notes.entity.graph",
+    "project-notes.entity.link",
+    "project-notes.entity.portfolio",
+    "project-notes.entity.search",
+    "project-notes.entity.timeline",
+    "project-notes.entity.views.delete",
+    "project-notes.entity.views.list",
+    "project-notes.entity.views.query",
+    "project-notes.entity.views.save",
+    "project-notes.history",
+    "project-notes.launch",
+    "project-notes.launch-cancel-queued",
+    "project-notes.launch-options",
+    "project-notes.launch-restore",
+    "project-notes.launch-status",
+    "project-notes.launches",
+    "project-notes.media.read",
+    "project-notes.media.upload",
+    "project-notes.media.upload-path",
+    "project-notes.orchestrate",
+    "project-notes.projects",
+    "project-notes.prompt.environment",
+    "project-notes.prompts.read",
+    "project-notes.prompts.write",
+    "project-notes.quick.note",
+    "project-notes.quick.send",
+    "project-notes.reconcile-now",
+    "project-notes.report.export",
+    "project-notes.report.list",
+    "project-notes.report.share-config",
+    "project-notes.report.stop",
+    "project-notes.search",
+    "project-notes.space-draft",
+    "project-notes.space-totals",
+    "project-notes.space.dismiss-needs-you",
+    "project-notes.space.inbox",
+    "project-notes.space.resolve-project-action",
+    "project-notes.space.set-project",
+    "project-notes.space.unbind-task",
+    "project-notes.task-context",
+    "project-notes.task.fork_design_branch",
+    "project-notes.task.undo-auto-transition",
+    "project-notes.taxonomy.read",
+    "project-notes.taxonomy.write",
+    "project-notes.unbind-workspace",
+    "project-notes.workflows.read",
+    "project-notes.workspace-note",
+    "project-notes.write"
+  ],
+  "rpcSchemaSha256": "2c331a97f48849180b8af1c6",
+  "subscriptionContracts": [
+    "project-notes.canvas.watch_design",
+    "project-notes.watch-workspace-state"
+  ],
+  "providerCompatibility": {
+    "claude": true,
+    "gemini": true,
+    "openai": true,
+    "issues": [],
+    "diagnostics": {
+      "topLevelUnionTools": [
+        "design_mutate",
+        "design_share",
+        "pm_idea_prompt",
+        "pm_link",
+        "pm_project",
+        "pm_task"
+      ],
+      "localDefsTools": [
+        "design_create",
+        "pm_idea_prompt",
+        "pm_link",
+        "pm_task"
+      ],
+      "allToolsValidMcpJsonSchema": true
+    }
+  }
+}

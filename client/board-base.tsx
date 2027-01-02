@@ -202,7 +202,7 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
   const {
     primary, sub, shortcutsBlocked, activePeekKey,
     openDetail, openCreate, createSubtask, openDesignCreate, openPoolManager, openArchive,
-    openExport, openQuickPrompts, openOnboarding, openEntitySearch, openEntityGraph,
+    openExport, openQuickPrompts, openOnboarding, openEntitySearch, openEntityGraph, openPortfolioViews,
     openBoardMenu, openViewMenu, openCardMenu, openDesignCardMenu, openMove, setExternalOverlay,
   } = overlay;
 
@@ -790,6 +790,7 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
   const doneCount = useMemo(() => activeItems.filter(item => isWorkItem(item) && item.status === "done").length, [activeItems]);
   const desktopMenuActions: MenuAction[] = [
     { key: "entity-search", section: t("board.sectionTools"), label: `${t("entityGraph.searchTrigger")} (⌘K)`, icon: "Search", onPress: openEntitySearch },
+    { key: "portfolio-views", section: t("board.sectionTools"), label: t("entityGraph.portfolioTrigger"), icon: "LayoutDashboard", onPress: () => openPortfolioViews("portfolio") },
     { key: "entity-graph", section: t("board.sectionTools"), label: t("entityGraph.graphTrigger"), icon: "Network", onPress: () => openEntityGraph(null) },
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => openArchive("done") },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "danger" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => openArchive("trash") },
@@ -831,6 +832,7 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
         onOpenMore={compact ? openBoardMenu : () => setDesktopMoreOpen(open => !open)}
         onOpenEntitySearch={openEntitySearch}
         onOpenEntityGraph={() => openEntityGraph(null)}
+        onOpenPortfolioViews={() => openPortfolioViews("portfolio")}
         boardLayout={boardLayout}
         onChangeBoardLayout={setBoardLayout}
       />

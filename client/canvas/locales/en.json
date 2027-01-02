@@ -524,5 +524,9 @@
   "mobileForkFromLabel": "Fork new branch from {{version}}",
   "mobilePresetDiagram": "Diagram",
   "mobileEditArtboard": "Rename / resize artboard",
-  "overviewOpenGraph": "Relationship graph"
+  "overviewOpenGraph": "Relationship graph",
+  "decisionSyncedNotice": "Resolved and synced to {{count}} linked task snapshot(s)",
+  "decisionSyncedWithLockedNotice": "Synced {{synced}} task(s) (skipped {{locked}} locked)",
+  "saveAsTemplate": "Save template",
+  "saveAsTemplateSuccess": "Saved local template: {{name}}"
 }

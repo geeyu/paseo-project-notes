@@ -89,6 +89,7 @@ export interface CanvasSessionContextValue {
   forkVersion?(fromVersionId: string, branch: string): Promise<boolean>;
   switchVersion?(versionId: string): Promise<boolean>;
   setPrimaryVersion?(versionId: string): Promise<boolean>;
+  saveAsTemplate?(): Promise<void>;
 }
 
 export type DesktopWorkspaceMode =

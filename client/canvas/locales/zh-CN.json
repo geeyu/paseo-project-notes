@@ -524,5 +524,9 @@
   "mobileForkFromLabel": "基于 {{version}} 创建新分支",
   "mobilePresetDiagram": "图表",
   "mobileEditArtboard": "重命名 / 改宽",
-  "overviewOpenGraph": "关系图谱"
+  "overviewOpenGraph": "关系图谱",
+  "decisionSyncedNotice": "已拍板并同步至 {{count}} 个关联任务快照",
+  "decisionSyncedWithLockedNotice": "已同步 {{synced}} 个任务快照（跳过 {{locked}} 个已锁定任务）",
+  "saveAsTemplate": "存为模板",
+  "saveAsTemplateSuccess": "已保存为本地模板：{{name}}"
 }

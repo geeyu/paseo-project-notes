@@ -25,11 +25,14 @@ import { appendTaskSummary } from "../store/summaries";
 import type { TaxonomyStore } from "../taxonomy";
 import { enqueueUnifiedDbWrite, openUnifiedDb, registerAfterCommit, unifiedDbPath, withUnifiedTx } from "../unified-db";
 import { OUTBOX_KIND_WORKSPACE_SYNC_STATS, syncWorkspaceTaskStatsMetadata, type PaseoWorkspaceSyncHost } from "../workspace-sync";
+import { forkDesignBranchForTask, prevalidateForkDesignTarget } from "./task-design-synergy";
+import type { TaskForkDesignBranchOutput } from "../../shared/entity-graph-schema";
 
 export interface MutateTaskResult {
   task: BoardItem | undefined;
   replayed: boolean;
   linkedDesigns?: string[];
+  forkedDesign?: TaskForkDesignBranchOutput;
   createdChildren?: BoardItem[];
   previousParentId?: string | null;
   parentId?: string | null;
@@ -513,6 +516,27 @@ export class TaskService {
       const resolvedDesignMap = new Map<string, Awaited<ReturnType<typeof resolveDesign>>>();
       await Promise.all([...uniqueDesignRefs].map(async arg => resolvedDesignMap.set(arg, await resolveDesign(runtime, arg, ctx))));
 
+      const synergyDataRoot = this.deps.rootDir ?? (runtime.links.file ? path.dirname(runtime.links.file) : pluginDataRoot(runtime.env));
+      if (input.forkDesign && !isReplayedRoot) {
+        try {
+          await prevalidateForkDesignTarget(
+            { dataRoot: synergyDataRoot, env: runtime.env },
+            {
+              ...(input.forkDesign.designId ? { designId: input.forkDesign.designId } : {}),
+              ...(input.forkDesign.fromVersionId ? { fromVersionId: input.forkDesign.fromVersionId } : {}),
+              parentTaskId: parentTask ? parentTask.id : null,
+              fallbackDesignRefs: (input.linkDesignIds ?? []).map(arg => resolvedDesignMap.get(arg)?.designId).filter((v): v is string => Boolean(v)),
+              actor,
+            },
+          );
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/DESIGN_ARCHIVED|FORBIDDEN_AGENT_ACTION/i.test(msg)) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
+          if (/not found|does not exist|no linked design/i.test(msg)) throw new AdminError("NOT_FOUND", msg);
+          throw new AdminError("VALIDATION_ERROR", msg);
+        }
+      }
+
       const shouldBindSpace = Boolean(ctx.workspaceId) && (input.bindCurrentSpace ?? true);
       const hasChildren = Boolean(childrenNodes?.length);
       let emittedRootInTx = false;
@@ -653,9 +677,40 @@ export class TaskService {
       };
       if (childrenNodes?.length) await createSubtree(childrenNodes, item.id, "");
 
+      let forkedDesign: TaskForkDesignBranchOutput | undefined;
+      if (input.forkDesign && !written.replayed) {
+        try {
+          forkedDesign = await forkDesignBranchForTask(
+            { links: runtime.links, stateBus: adminStateBus, dataRoot: synergyDataRoot, env: runtime.env },
+            {
+              taskId: item.id,
+              ...(input.forkDesign.designId ? { designId: input.forkDesign.designId } : {}),
+              ...(input.forkDesign.branch ? { branch: input.forkDesign.branch } : {}),
+              ...(input.forkDesign.fromVersionId ? { fromVersionId: input.forkDesign.fromVersionId } : {}),
+              ...(input.forkDesign.label ? { label: input.forkDesign.label } : {}),
+            },
+            actor,
+          );
+          if (!linkedDesigns.includes(forkedDesign.designId)) {
+            linkedDesigns.push(forkedDesign.designId);
+          }
+        } catch (err) {
+          const msg = err instanceof Error ? err.message : String(err);
+          if (/DESIGN_ARCHIVED|FORBIDDEN_AGENT_ACTION/i.test(msg)) throw new AdminError("FORBIDDEN_AGENT_ACTION", msg);
+          if (/not found|does not exist/i.test(msg)) throw new AdminError("NOT_FOUND", msg);
+          throw new AdminError("VALIDATION_ERROR", msg);
+        }
+      }
+
       if (!emittedRootInTx) adminStateBus?.emit(ctx.workspaceId ? [ctx.workspaceId, "*"] : "*", "board");
       if (shouldBindSpace && ctx.workspaceId && !enqueuedSpaceStatsInTx) triggerTaskStatsSync(runtime, ctx, [ctx.workspaceId]);
-      return { task: item, replayed: written.replayed, linkedDesigns, ...(input.children !== undefined ? { createdChildren } : {}) };
+      return {
+        task: item,
+        replayed: written.replayed,
+        linkedDesigns,
+        ...(forkedDesign ? { forkedDesign } : {}),
+        ...(input.children !== undefined ? { createdChildren } : {}),
+      };
     }
 
     const existing = (await resolveTaskId(runtime.boards, input.id, { includeDeleted: input.action === "restore" })).item;

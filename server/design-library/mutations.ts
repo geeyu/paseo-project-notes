@@ -25,6 +25,7 @@ import { t } from "../../shared/text";
 import { atomicWriteJson } from "../atomic-io";
 import { designGuide, starterArtboardHtml } from "../canvas/guide";
 import { withDesignDirLock } from "../canvas/workflow-store";
+import { loadColdExport } from "../cold-loader";
 import { generateDesignKey, LinkStore } from "../links";
 import type { WorkspaceStateBus } from "../state-bus";
 import { pluginDataRoot } from "../store";
@@ -271,6 +272,7 @@ export interface CreateBlankDesignOptions {
   links?: LinkStore;
   stateBus?: WorkspaceStateBus;
   nowIso?: string;
+  paseo?: unknown;
 }
 
 /**
@@ -292,8 +294,38 @@ export async function createBlankDesignInLibrary(
   const keyDir = path.join(root, key);
   const dir = path.join(keyDir, slug);
 
-  const archetype: DesignArchetype = parsed.archetype ?? "ui";
-  const kind: DesignKind = archetype === "ui" ? "prototype" : "one-pager";
+  const normalizedPoolId = parsed.poolId && parsed.poolId.trim() && parsed.poolId.trim() !== INBOX_PROJECT_ID
+    ? parsed.poolId.trim()
+    : null;
+  let projectName = "";
+  if (normalizedPoolId) {
+    try {
+      const lookupRoot = options.links ? path.dirname(options.links.file) : pluginDataRoot(env);
+      const lookupDb = openUnifiedDb(lookupRoot, env);
+      const row = lookupDb.prepare("SELECT name FROM projects WHERE id = ? LIMIT 1").get(normalizedPoolId) as { name?: string } | undefined;
+      if (row?.name) projectName = row.name;
+    } catch {
+      // Optional best-effort project name lookup for template interpolation.
+    }
+  }
+
+  const templateScaffold = parsed.templateId
+    ? await (await loadColdExport({ ...(options.paseo ? { paseo: options.paseo } : {}), env })).loadTemplateScaffold(
+        parsed.templateId,
+        {
+          title: parsed.title,
+          ...(parsed.description ? { description: parsed.description } : {}),
+          ...(projectName ? { projectName } : {}),
+        },
+        {
+          env,
+          ...(options.paseo ? { paseo: options.paseo } : {}),
+        },
+      )
+    : null;
+
+  const archetype: DesignArchetype = templateScaffold?.archetype ?? parsed.archetype ?? "ui";
+  const kind: DesignKind = templateScaffold?.kind ?? (archetype === "ui" ? "prototype" : "one-pager");
   const artboardTitle = parsed.initialArtboardTitle?.trim() || parsed.title;
   const artboardLayout = archetype === "diagram" ? "diagram" : "flow";
   const artboardWidth = archetype === "diagram" ? 1200 : 1440;
@@ -304,25 +336,29 @@ export async function createBlankDesignInLibrary(
     kind,
     archetype,
     ...(parsed.description?.trim() ? { description: parsed.description.trim() } : {}),
-    artboards: [
-      {
-        id: "board-1",
-        title: artboardTitle,
-        file: "board-1.html",
-        width: artboardWidth,
-        layout: artboardLayout,
-        x: 0,
-        y: 0,
-      },
-    ],
+    artboards: templateScaffold
+      ? templateScaffold.artboards
+      : [
+          {
+            id: "board-1",
+            title: artboardTitle,
+            file: "board-1.html",
+            width: artboardWidth,
+            layout: artboardLayout,
+            x: 0,
+            y: 0,
+          },
+        ],
   });
 
-  const html = blankArtboardHtml({
-    title: parsed.title,
-    artboardTitle,
-    archetype,
-    ...(parsed.description ? { description: parsed.description } : {}),
-  });
+  const html = templateScaffold
+    ? null
+    : blankArtboardHtml({
+        title: parsed.title,
+        artboardTitle,
+        archetype,
+        ...(parsed.description ? { description: parsed.description } : {}),
+      });
 
   await withLibraryLock(root, async () => {
     await mkdir(keyDir, { recursive: true });
@@ -334,7 +370,19 @@ export async function createBlankDesignInLibrary(
     await mkdir(dir, { recursive: true });
     try {
       await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
-      await writeFile(path.join(dir, "board-1.html"), html, "utf8");
+      if (templateScaffold) {
+        if (templateScaffold.tokensCss) {
+          await writeFile(path.join(dir, "tokens.css"), templateScaffold.tokensCss, "utf8");
+        }
+        for (const [relFile, content] of Object.entries(templateScaffold.files)) {
+          const outFile = path.resolve(dir, relFile);
+          if (!isInside(dir, outFile)) continue;
+          await mkdir(path.dirname(outFile), { recursive: true });
+          await writeFile(outFile, content, "utf8");
+        }
+      } else {
+        await writeFile(path.join(dir, "board-1.html"), html!, "utf8");
+      }
       await writeFile(path.join(dir, README_FILE), designGuide(archetype), "utf8");
       await atomicWriteJson(path.join(dir, WORKFLOW_FILE), defaultWorkflow(nowIso));
     } catch (error) {
@@ -354,9 +402,6 @@ export async function createBlankDesignInLibrary(
     env,
   });
 
-  const normalizedPoolId = parsed.poolId && parsed.poolId.trim() && parsed.poolId.trim() !== INBOX_PROJECT_ID
-    ? parsed.poolId.trim()
-    : null;
   const cleanTaskIds = [...new Set((parsed.taskIds ?? []).map(id => id.trim()).filter(Boolean))];
   const ref = designRef(key, slug);
   const linkStore = options.links ?? new LinkStore({ env });
@@ -397,5 +442,14 @@ export async function createBlankDesignInLibrary(
     poolId: normalizedPoolId,
     taskIds: cleanTaskIds,
     versionId: savedVersion.versionNode.id,
+    ...(parsed.templateId ? { templateId: parsed.templateId } : {}),
+    ...(manifest.artboards[0]?.id ? { initialArtboardId: manifest.artboards[0].id } : {}),
+    artboards: manifest.artboards.map(ab => ({
+      id: ab.id,
+      title: ab.title,
+      file: ab.file,
+      ...(typeof ab.width === "number" ? { width: ab.width } : {}),
+      ...(typeof ab.height === "number" ? { height: ab.height } : {}),
+    })),
   };
 }

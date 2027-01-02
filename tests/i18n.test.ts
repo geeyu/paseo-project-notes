@@ -54,7 +54,7 @@ describe("message catalogs", () => {
     }
     expect(canvasProblems).toEqual([]);
     // Agent-facing prompt templates and design diagnostics live under server/canvas; they are data, not UI copy.
-    const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts|gate-runner|intent)\.ts$/.test(file));
+    const files = sourceFiles(root).filter(file => !/(server|shared)\/canvas\/(guide|repo|tools|check|prompts|gate-runner|intent|template-builtins)\.ts$/.test(file));
     expect(findUntranslated(root, files)).toEqual([]);
   }, 20_000);
 

@@ -46,7 +46,8 @@ export type PrimaryOverlay =
   | { kind: "launch"; item: BoardItem }
   | { kind: "onboarding" }
   | { kind: "entitySearch" }
-  | { kind: "entityGraph"; focusUid: string | null };
+  | { kind: "entityGraph"; focusUid: string | null }
+  | { kind: "portfolioViews"; initialTab: "portfolio" | "views" };
 
 /**
  * Slot 2 (Sub): transient menus, confirmations, and pickers that can stack above either the board

@@ -52,6 +52,7 @@ import {
   trashLibraryDesign,
 } from "../design-library";
 import { deleteDesignMeta } from "../design-library/meta";
+import { syncResolvedDecisionToLinkedTasks } from "../services/task-design-synergy";
 import {
   fingerprintDesignWorkingTreeCached,
   resolveSafeSubdir,
@@ -443,6 +444,7 @@ export function registerCanvasCrudHandlers(server: PluginServerContext, runtime:
   server.handle(resolveDecision, async ({ workspaceId, slug, decisionId, chosenOptionId, resolutionNote }, { paseo }) => {
     const root = await workspaceRoot(paseo, workspaceId);
     await assertDesignNotArchived(root, workspaceId, slug);
+    const resolvedAtIso = new Date(now()).toISOString();
     const result = await store.resolveDecision(
       root,
       slug,
@@ -451,12 +453,37 @@ export function registerCanvasCrudHandlers(server: PluginServerContext, runtime:
         ...(chosenOptionId !== undefined ? { chosenOptionId } : {}),
         ...(resolutionNote !== undefined ? { resolutionNote } : {}),
       },
-      new Date(now()).toISOString(),
+      resolvedAtIso,
       undefined,
       options.env,
     );
     await emitDesignChanged(root, workspaceId, slug, paseo);
-    return result;
+    const key = libraryKeyFor(root, workspaceId);
+    let decisionSync;
+    if (key && options.links) {
+      const read = await store.readManifest(root, slug, undefined, options.env).catch(() => null);
+      const linkFile = "file" in options.links && typeof options.links.file === "string" ? options.links.file : undefined;
+      const dataRoot = linkFile ? path.dirname(linkFile) : undefined;
+      decisionSync = await syncResolvedDecisionToLinkedTasks(
+        {
+          links: options.links,
+          stateBus: options.stateBus,
+          env: options.env,
+          ...(dataRoot ? { dataRoot } : {}),
+        },
+        {
+          designKey: key,
+          slug,
+          designTitle: read?.manifest?.title ?? slug,
+          decision: result.decision,
+          nowIso: resolvedAtIso,
+        },
+      ).catch(err => {
+        console.warn("[paseo-project-notes] syncResolvedDecisionToLinkedTasks failed:", err instanceof Error ? err.message : String(err));
+        return undefined;
+      });
+    }
+    return decisionSync ? { ...result, decisionSync } : result;
   });
 
   server.handle(reopenDecisionRpc, async ({ workspaceId, slug, decisionId }, { paseo }) => {

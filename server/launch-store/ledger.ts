@@ -4,8 +4,8 @@ import { mkdir, realpath, stat } from "node:fs/promises";
 import { homedir } from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
-import mime from "mime";
 import pLimit from "p-limit";
+import { loadColdExport } from "../cold-loader";
 import type { PaseoWorkspaceHandle } from "@getpaseo/client";
 import type { PluginHandlerContext } from "@getpaseo/plugin/server";
 import type { BoardItem } from "../../shared/board";
@@ -46,7 +46,10 @@ async function fileMeta(rawPath: string): Promise<{ path: string; name: string; 
   const resolved = path.resolve(expanded);
   const info = await stat(resolved).catch(() => null);
   if (!info?.isFile()) return null;
-  return { path: resolved, name: path.basename(resolved), size: info.size, mime: mime.getType(resolved) ?? "application/octet-stream" };
+  const { lookupMimeType } = await loadColdExport().catch(() => ({
+    lookupMimeType: () => "application/octet-stream",
+  }));
+  return { path: resolved, name: path.basename(resolved), size: info.size, mime: lookupMimeType(resolved) };
 }
 
 export interface ItemLedgerResult {

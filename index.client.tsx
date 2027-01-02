@@ -267,6 +267,7 @@ export default function contribute(client: PluginClientContext) {
     GlobalEntitySearchModal: lazyEntityGraph("GlobalEntitySearchModal"),
     CrossTreeGraphModal: lazyEntityGraph("CrossTreeGraphModal"),
     EntityBacklinksPanel: lazyEntityGraph("EntityBacklinksPanel"),
+    PortfolioViewsModal: lazyEntityGraph("PortfolioViewsModal"),
   };
   const LazyNotesSurface = lazy("notes");
   const NotesSurface = function NotesView(props: object) {
@@ -361,6 +362,8 @@ export default function contribute(client: PluginClientContext) {
     client.addCommandCenterItem({ id: "open-entity-search", action: "open-entity-search", keywords: ["search", "find", "cmd+k", "entity", t("boot.openEntitySearch")] }),
     client.addAction({ id: "open-entity-graph", title: t("boot.openEntityGraph"), icon: "Network", context: "global", run({ openScreen }) { openScreen({ screenId: "notes", params: { overlay: "graph" } }); } }),
     client.addCommandCenterItem({ id: "open-entity-graph", action: "open-entity-graph", keywords: ["graph", "tree", "backlinks", t("boot.openEntityGraph")] }),
+    client.addAction({ id: "open-portfolio-views", title: t("boot.openPortfolioViews"), icon: "LayoutDashboard", context: "global", run({ openScreen }) { openScreen({ screenId: "notes", params: { overlay: "portfolio" } }); } }),
+    client.addCommandCenterItem({ id: "open-portfolio-views", action: "open-portfolio-views", keywords: ["portfolio", "rollup", "views", "dashboard", t("boot.openPortfolioViews")] }),
   ]));
   own(i18n.localized(() => client.addSlashCommand({ name: "notes", description: t("boot.notesDescription"), argumentHint: t("boot.notesArgument"), context: "workspace", async onSubmit(context) {
     if (!context.args.trim()) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }

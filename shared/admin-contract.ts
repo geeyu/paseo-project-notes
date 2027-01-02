@@ -210,6 +210,12 @@ export const pmTaskInputSchema = z.discriminatedUnion("action", [
     tags: tagsSchema.optional(),
     autoSummary: z.string().max(300).optional().describe("1-line AI summary"),
     linkDesignIds: linkDesignIdsSchema.optional().describe("Designs ('<key>/<slug>' or slug) to link"),
+    forkDesign: z.object({
+      designId: z.string().min(1).max(260).optional(),
+      branch: z.string().trim().min(1).max(64).optional(),
+      fromVersionId: z.string().min(1).max(64).optional(),
+      label: z.string().trim().min(1).max(80).optional(),
+    }).optional().describe("Fork design branch"),
     bindCurrentSpace: z.boolean().optional().describe("Link current Space (default true in Space)"),
     syncDesigns: z.boolean().optional().describe("Sync Space designs to task"),
     origin: taskOriginSchema.optional(),
@@ -384,6 +390,7 @@ export { UI_TOKEN_THEMES, uiTokenThemeSchema, type UiTokenTheme };
 export const adminDesignCreateInputSchema = z.object({
   slug: slugSchema.describe("Folder slug, e.g. payment-flow or pricing-page"),
   title: z.string().min(1).max(200).describe("Human-readable design title"),
+  templateId: z.string().regex(/^[a-z0-9][a-z0-9-]{1,47}$/).optional().describe("Optional reusable built-in or local template id (arch-blueprint | api-contract | mobile-prototype | data-dashboard | local id); scaffolds 0-error artboards & tokens automatically"),
   archetype: designArchetypeSchema.optional().describe("diagram (single SVG/flowchart/ER), spec (tech architecture/API), or ui (interactive screens)"),
   theme: uiTokenThemeSchema.optional().describe("Optional verified UI token preset (minimal-tool | tactile-playful | obsidian-dark | editorial-paper | glass-ios | high-contrast-pro): writes tokens.css into the design folder and links it in placeholder HTML"),
   kind: designKindSchema.optional().describe("prototype, wireframe, one-pager, slides or other; inferred from archetype when omitted"),
@@ -397,13 +404,22 @@ export const adminDesignCreateInputSchema = z.object({
     }))
     .min(1)
     .max(48)
-    .describe("Artboards to scaffold; file defaults to <id>.html and width defaults to 1440"),
+    .optional()
+    .describe("Artboards to scaffold (optional when templateId is provided); file defaults to <id>.html and width defaults to 1440"),
   connections: z.array(artboardConnectionSchema).max(160).optional().describe("Optional directional connector arrows linking artboards into a spatial flow / mind-map storytelling board"),
   storyOrder: z.array(slugSchema).max(48).optional().describe("Optional guided presentation order of artboard IDs for progressive reveal on the infinite whiteboard"),
   projectId: z.string().max(512).nullable().optional().describe("Optional project/pool id to associate"),
   taskIds: z.array(taskIdRefSchema).max(20).optional().describe("Optional task ids (UUID or 8+ hex prefix) to associate (empty array = standalone design)"),
   bindCurrentSpace: z.boolean().default(true).describe("Attach this design to the current Space in the plugin SQLite graph so it shows immediately in the chat footer"),
   workspaceId: z.string().max(512).optional().describe("Explicit workspace id override"),
+}).superRefine((val, ctx) => {
+  if (!val.templateId && (!val.artboards || val.artboards.length === 0)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["artboards"],
+      message: "Either artboards (non-empty) or templateId must be provided",
+    });
+  }
 });
 export type AdminDesignCreateInput = z.input<typeof adminDesignCreateInputSchema>;
 

@@ -3,6 +3,7 @@ import type { ArchivePanel } from "./archive";
 import type { CrossTreeGraphModal } from "./entity/cross-tree-graph-modal";
 import type { EntityBacklinksPanel } from "./entity/entity-backlinks-panel";
 import type { GlobalEntitySearchModal } from "./entity/global-entity-search-modal";
+import type { PortfolioViewsModal } from "./entity/portfolio-views-modal";
 import type { DesignGallery } from "./design-gallery";
 import type { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import type { DetailMarkButtons, NoteDetail } from "./detail";
@@ -42,4 +43,5 @@ export interface BoardLazyChunks {
   GlobalEntitySearchModal: ComponentType<PropsOf<typeof GlobalEntitySearchModal>>;
   CrossTreeGraphModal: ComponentType<PropsOf<typeof CrossTreeGraphModal>>;
   EntityBacklinksPanel: ComponentType<PropsOf<typeof EntityBacklinksPanel>>;
+  PortfolioViewsModal: ComponentType<PropsOf<typeof PortfolioViewsModal>>;
 }

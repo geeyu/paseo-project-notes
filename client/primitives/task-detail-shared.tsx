@@ -139,11 +139,13 @@ export function TaskLinkedDesignCardList({
   canUnlink,
   busy = false,
   unlinkingRef = null,
+  forkingRef = null,
   unlinkTestIdPrefix,
   gap = space.xs + 2,
   useTitleAsOpenLabel = false,
   onOpenDesign,
   onOpenReport,
+  onForkDesignBranch,
   onUnlinkDesign,
 }: {
   theme: PluginTheme;
@@ -152,11 +154,13 @@ export function TaskLinkedDesignCardList({
   canUnlink: boolean;
   busy?: boolean;
   unlinkingRef?: string | null;
+  forkingRef?: string | null;
   unlinkTestIdPrefix: string;
   gap?: number;
   useTitleAsOpenLabel?: boolean;
   onOpenDesign?: (design: DesignCardStatus) => void;
   onOpenReport?: (reportId: string, slug?: string | null, designKey?: string | null) => void;
+  onForkDesignBranch?: (design: DesignCardStatus) => void;
   onUnlinkDesign?: (design: DesignCardStatus) => void;
 }) {
   if (designs.length === 0) return null;
@@ -176,6 +180,18 @@ export function TaskLinkedDesignCardList({
                 onOpenReport={onOpenReport}
               />
             </View>
+            {canUnlink && refKey && onForkDesignBranch ? (
+              <IconButton
+                testID={`detail-fork-design-${entry.slug}`}
+                theme={theme}
+                icon="GitBranch"
+                size="sm"
+                compact={compact}
+                label={t("entityGraph.forkDesignBranch")}
+                disabled={busy || forkingRef === refKey}
+                onPress={() => onForkDesignBranch(entry)}
+              />
+            ) : null}
             {canUnlink && refKey && onUnlinkDesign ? (
               <IconButton
                 testID={`${unlinkTestIdPrefix}-${entry.slug}`}

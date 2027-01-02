@@ -37,6 +37,7 @@ import {
 } from "../paseo-host-gateway";
 import { DesignCatalogProjection } from "../projections/design-catalog-projection";
 import { EntityNodeProjection } from "../projections/entity-node-projection";
+import { PortfolioViewsService } from "../projections/portfolio-views";
 import { SpaceContextProjection } from "../projections/space-context-projection";
 import { PromptStore } from "../prompt-store";
 import { QuickPrompts } from "../quick";
@@ -138,6 +139,7 @@ export interface PluginContainer {
   readonly workspaceTitles: WorkspaceTitleCache;
   readonly designCatalogProjection: DesignCatalogProjection;
   readonly entityNodeProjection: EntityNodeProjection;
+  readonly portfolioViews: PortfolioViewsService;
   readonly spaceContextProjection: SpaceContextProjection;
   readonly taskService: TaskService;
   readonly poolService: PoolService;
@@ -218,6 +220,7 @@ export function createPluginContainer(
   const workspaceTitles = getDefaultWorkspaceTitleCache();
   const designCatalogProjection = new DesignCatalogProjection();
   const entityNodeProjection = new EntityNodeProjection({ dataRoot, stateBus });
+  const portfolioViews = new PortfolioViewsService({ entityNodeProjection, dataRoot, stateBus });
   const spaceContextProjection = new SpaceContextProjection(designCatalogProjection);
   const stopEntityDirtySub = stateBus.subscribe("*", () => {
     entityNodeProjection.markDirty();
@@ -731,6 +734,7 @@ export function createPluginContainer(
     workspaceTitles,
     designCatalogProjection,
     entityNodeProjection,
+    portfolioViews,
     spaceContextProjection,
     taskService,
     poolService,

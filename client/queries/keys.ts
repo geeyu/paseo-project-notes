@@ -166,6 +166,14 @@ export const queryKeys = {
     ["project-notes", "entity-graph", hostId, focusUid, poolId, includeArchived ? "1" : "0"] as const,
   entityTimeline: (hostId: string, uid = "", poolId = "") =>
     ["project-notes", "entity-timeline", hostId, uid, poolId] as const,
+  entityPortfolio: (hostId: string) =>
+    ["project-notes", "entity-portfolio", hostId] as const,
+  entityViews: (hostId: string) =>
+    ["project-notes", "entity-views", hostId] as const,
+  entityViewQuery: (hostId: string, viewId: string, layout: string, kindsKey: string, query: string) =>
+    ["project-notes", "entity-view-query", hostId, viewId, layout, kindsKey, query] as const,
+  designTemplates: (hostId: string) =>
+    ["project-notes", "design-templates", hostId] as const,
 } as const;
 
 export interface InvalidateProjectNotesOptions {

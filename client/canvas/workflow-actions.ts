@@ -65,7 +65,10 @@ export async function syncRevisionToDevRpc(callRpc: CallRpc, input: WorkflowTarg
   });
 }
 
-export async function resolveDecisionRpc(callRpc: CallRpc, input: WorkflowTarget & { decisionId: string; chosenOptionId: string | null; resolutionNote?: string }): Promise<DesignWorkflowFile> {
+export async function resolveDecisionRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { decisionId: string; chosenOptionId: string | null; resolutionNote?: string },
+): Promise<DesignWorkflowFile> {
   const result = await callRpc(resolveDecision, {
     workspaceId: input.workspaceId,
     slug: input.slug,
@@ -74,6 +77,23 @@ export async function resolveDecisionRpc(callRpc: CallRpc, input: WorkflowTarget
     ...(input.resolutionNote ? { resolutionNote: input.resolutionNote } : {}),
   });
   return result.workflow;
+}
+
+export async function resolveDecisionWithSyncRpc(
+  callRpc: CallRpc,
+  input: WorkflowTarget & { decisionId: string; chosenOptionId: string | null; resolutionNote?: string },
+): Promise<{ workflow: DesignWorkflowFile; decisionSync?: { syncedCount: number; skippedLockedCount: number; handoverPrompt: string | null } }> {
+  const result = await callRpc(resolveDecision, {
+    workspaceId: input.workspaceId,
+    slug: input.slug,
+    decisionId: input.decisionId,
+    chosenOptionId: input.chosenOptionId,
+    ...(input.resolutionNote ? { resolutionNote: input.resolutionNote } : {}),
+  });
+  return {
+    workflow: result.workflow,
+    ...(result.decisionSync ? { decisionSync: result.decisionSync } : {}),
+  };
 }
 
 export async function publishDesignRpc(callRpc: CallRpc, input: WorkflowTarget & { title?: string }) {

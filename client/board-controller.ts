@@ -698,6 +698,8 @@ export function useBoardController({
       openEntitySearch: () => dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "entitySearch" } }),
       openEntityGraph: (focusUid: string | null = null) =>
         dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "entityGraph", focusUid } }),
+      openPortfolioViews: (initialTab: "portfolio" | "views" = "portfolio") =>
+        dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "portfolioViews", initialTab } }),
       openBoardMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "board" } }),
       openViewMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "view" } }),
       openDetailMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "detail" } }),
@@ -939,6 +941,8 @@ export function useBoardController({
         ? (params as { focusUid: string }).focusUid
         : null;
       overlayOps.openEntityGraph(focus);
+    } else if (rawOverlay === "portfolio" || rawOverlay === "views") {
+      overlayOps.openPortfolioViews(rawOverlay);
     }
   }, [params, overlayOps]);
 

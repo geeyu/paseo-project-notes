@@ -41,7 +41,7 @@ import {
   discardRevisionRpc,
   publishDesignRpc,
   reopenDesignDecision,
-  resolveDecisionRpc,
+  resolveDecisionWithSyncRpc,
   sendAgentQueued,
   sendStarterDraftRequest,
   startDesignImplementation,
@@ -348,15 +348,24 @@ export function useDesignController({
       setActionBusy(`decision:${decisionId}`);
       setActionError(null);
       try {
-        const nextWorkflow = await resolveDecisionRpc(callRpc, {
+        const resolved = await resolveDecisionWithSyncRpc(callRpc, {
           workspaceId,
           slug: targetSlug,
           decisionId,
           chosenOptionId,
         });
-        session.updateWorkflow(nextWorkflow, targetSlug);
+        session.updateWorkflow(resolved.workflow, targetSlug);
+        if (resolved.decisionSync && (resolved.decisionSync.syncedCount > 0 || resolved.decisionSync.skippedLockedCount > 0)) {
+          const msg = resolved.decisionSync.skippedLockedCount > 0
+            ? t("decisionSyncedWithLockedNotice", {
+                synced: resolved.decisionSync.syncedCount,
+                locked: resolved.decisionSync.skippedLockedCount,
+              })
+            : t("decisionSyncedNotice", { count: resolved.decisionSync.syncedCount });
+          setNotice(msg);
+        }
         await refreshAfterMutation();
-        return nextWorkflow;
+        return resolved.workflow;
       } catch (failure) {
         const message = describeError(failure);
         setActionError(t("actionFailed", { error: message }));

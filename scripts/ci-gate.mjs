@@ -57,6 +57,7 @@ const COLD_FORBIDDEN_PACKAGES = [
   "fflate",
   "hono",
   "@hono/node-server",
+  "mime",
 ];
 const CHUNK_BYTE_BUDGETS = {
   ui: 280_000,
@@ -488,10 +489,12 @@ async function checkObscuraVisualGate() {
       { id: "desktop-light-designs", w: 1440, h: 900, url: `${origin}/?lang=zh-CN&theme=light&viewport=desktop&chrome=0&view=designs` },
       { id: "desktop-dark-search", w: 1440, h: 900, requireTestId: "global-entity-search-modal", requireItemPrefix: "entity-search-hit-", url: `${origin}/?lang=zh-CN&theme=dark&viewport=desktop&chrome=0&overlay=search` },
       { id: "desktop-light-graph", w: 1440, h: 900, requireTestId: "cross-tree-graph-modal", requireItemPrefix: "graph-task-", url: `${origin}/?lang=zh-CN&theme=light&viewport=desktop&chrome=0&overlay=graph` },
+      { id: "desktop-dark-portfolio", w: 1440, h: 900, requireTestId: "portfolio-kpi-strip", requireItemPrefix: "portfolio-project-", url: `${origin}/?lang=zh-CN&theme=dark&viewport=desktop&chrome=0&overlay=portfolio` },
       { id: "phone-dark-detail", w: 390, h: 844, url: `${origin}/?lang=zh-CN&theme=dark&viewport=phone&chrome=0&view=tree&itemId=00000000-0000-4000-8000-000000000005` },
       { id: "phone-light-designs", w: 390, h: 844, url: `${origin}/?lang=zh-CN&theme=light&viewport=phone&chrome=0&view=designs` },
       { id: "phone-dark-search", w: 390, h: 844, requireTestId: "global-entity-search-modal", requireItemPrefix: "entity-search-hit-", url: `${origin}/?lang=zh-CN&theme=dark&viewport=phone&chrome=0&overlay=search` },
       { id: "phone-light-graph", w: 390, h: 844, requireTestId: "cross-tree-graph-modal", requireItemPrefix: "graph-task-", url: `${origin}/?lang=zh-CN&theme=light&viewport=phone&chrome=0&overlay=graph` },
+      { id: "phone-light-views", w: 390, h: 844, requireTestId: "saved-views-results", requireItemPrefix: "saved-view-node-", url: `${origin}/?lang=zh-CN&theme=light&viewport=phone&chrome=0&overlay=views` },
     ];
 
     const failures = [];
@@ -539,7 +542,7 @@ async function checkObscuraVisualGate() {
     if (failures.length > 0) {
       throw new Error(`Obscura visual gate failed:\n  ${failures.join("\n  ")}`);
     }
-    return `Obscura 8/8 dual-viewport views passed (0 overflow, 0 <16px inputs, Search/Graph modals populated, 0 pageErrors)${screenshotsDir ? ` -> ${screenshotsDir}` : ""}`;
+    return `Obscura 10/10 dual-viewport views passed (0 overflow, 0 <16px inputs, Search/Graph/Portfolio/Views modals populated, 0 pageErrors)${screenshotsDir ? ` -> ${screenshotsDir}` : ""}`;
   } finally {
     process.off("SIGINT", onSignal);
     process.off("SIGTERM", onSignal);
@@ -547,6 +550,141 @@ async function checkObscuraVisualGate() {
     await stopChildProcess(proc);
     staticServer.closeAllConnections?.();
     staticServer.close();
+  }
+}
+
+async function checkV1TemplatesZeroErrorGate() {
+  const coldCheckUrl = pathToFileURL(path.join(root, "bin", "cold-check.mjs")).href;
+  const coldExportUrl = pathToFileURL(path.join(root, "bin", "cold-export.mjs")).href;
+  const { checkPages, collectDesignCheckSources, missingFilesToFindings } = await import(coldCheckUrl);
+  const { BUILTIN_DESIGN_TEMPLATES, renderBuiltinTemplateFiles } = await import(coldExportUrl);
+  const tmpDir = mkdtempSync(path.join(tmpdir(), "pn-ci-v1-templates-"));
+  try {
+    const summary = [];
+    for (const tpl of BUILTIN_DESIGN_TEMPLATES) {
+      const rendered = renderBuiltinTemplateFiles(tpl.meta.id, {
+        title: `CI Verify: ${tpl.meta.name}`,
+        description: "v1.0 built-in template zero-error verification",
+        projectName: "CI Project",
+      });
+      if (!rendered) throw new Error(`Failed to render built-in template "${tpl.meta.id}"`);
+      const slug = `tpl-${tpl.meta.id}`;
+      const designDir = path.join(tmpDir, slug);
+      mkdirSync(designDir, { recursive: true });
+      const manifest = {
+        version: 1,
+        title: `CI Verify: ${tpl.meta.name}`,
+        kind: rendered.kind,
+        archetype: rendered.archetype,
+        artboards: rendered.artboards,
+      };
+      writeFileSync(path.join(designDir, "design.json"), JSON.stringify(manifest), "utf8");
+      if (rendered.tokensCss) {
+        writeFileSync(path.join(designDir, "tokens.css"), rendered.tokensCss, "utf8");
+      }
+      for (const [relFile, html] of Object.entries(rendered.files)) {
+        writeFileSync(path.join(designDir, relFile), html, "utf8");
+      }
+      const sources = await collectDesignCheckSources(designDir, manifest);
+      const findings = [
+        ...missingFilesToFindings(sources.missingFiles),
+        ...checkPages(sources.sources, {
+          archetype: rendered.archetype,
+          artboardCount: sources.artboardCount,
+          artboardTargets: sources.activeHtmlFiles,
+        }),
+      ];
+      const errors = findings.filter((f) => f.level === "error");
+      if (errors.length !== 0) {
+        throw new Error(`Built-in template "${tpl.meta.id}" failed design_check with ${errors.length} error(s): ${JSON.stringify(errors)}`);
+      }
+      summary.push(`${tpl.meta.id}=0err`);
+    }
+    return `All ${BUILTIN_DESIGN_TEMPLATES.length} built-in templates passed cold design_check (${summary.join(", ")})`;
+  } finally {
+    rmSync(tmpDir, { recursive: true, force: true });
+  }
+}
+
+async function checkV1ContractLockAndColdStart() {
+  // 1. Verify frozen SemVer 1.0 contract snapshot (MCP 12 tools + CLI + RPC + Claude/Gemini/OpenAI matrix).
+  const lockRes = spawnSync("node", [path.join(root, "scripts", "generate-v1-contract-lock.mjs"), "--check"], {
+    cwd: root,
+    encoding: "utf8",
+    env: process.env,
+  });
+  if (lockRes.status !== 0) {
+    throw new Error(`v1.0 contract lock check failed:\n${lockRes.stderr || lockRes.stdout}`);
+  }
+
+  // 2. Measure full-chain cold start (esbuild server bundle + fresh Node ESM boot + CLI cold start) < 3,000ms.
+  const MAX_COLD_START_MS = 3000;
+  const tmpDir = mkdtempSync(path.join(tmpdir(), "pn-ci-coldstart-"));
+  const serverBundle = path.join(root, `.pn-ci-coldstart-probe-${process.pid}.mjs`);
+  try {
+    const t0 = performance.now();
+    await build({
+      absWorkingDir: root,
+      entryPoints: ["index.server.ts"],
+      bundle: true,
+      platform: "node",
+      target: "node22",
+      format: "esm",
+      external: ["@getpaseo/plugin", "@getpaseo/plugin/*", "sharp"],
+      banner: {
+        js: "import { createRequire as __paseoCreateRequire } from 'node:module'; const require = __paseoCreateRequire(import.meta.url);",
+      },
+      outfile: serverBundle,
+      logLevel: "silent",
+    });
+    const compileMs = performance.now() - t0;
+
+    const fakeEnv = { ...process.env, PASEO_HOME: tmpDir };
+    const t1 = performance.now();
+    const bootRes = spawnSync(
+      "node",
+      [
+        "--input-type=module",
+        "-e",
+        `import mod from ${JSON.stringify(pathToFileURL(serverBundle).href)};
+         const noop = () => () => {};
+         const contribute = typeof mod === "function" ? mod : mod.default;
+         const dispose = contribute({
+           handle: noop,
+           addHook: noop,
+           registerSettings: () => ({ read: async () => ({ status: "ready", values: {} }) }),
+           notifications: { send: async () => ({ status: "sent" }) },
+         });
+         if (typeof dispose === "function") await dispose();`,
+      ],
+      { cwd: root, encoding: "utf8", env: fakeEnv },
+    );
+    const serverBootMs = performance.now() - t1;
+    if (bootRes.status !== 0) {
+      throw new Error(`Cold server boot probe failed:\n${bootRes.stderr || bootRes.stdout}`);
+    }
+
+    const t2 = performance.now();
+    const cliRes = spawnSync("node", [path.join(root, "bin", "notes.mjs"), "doctor", "--json"], {
+      cwd: root,
+      encoding: "utf8",
+      env: fakeEnv,
+    });
+    const cliColdMs = performance.now() - t2;
+    if (cliRes.status !== 0) {
+      throw new Error(`Cold CLI probe failed:\n${cliRes.stderr || cliRes.stdout}`);
+    }
+
+    const totalMs = compileMs + serverBootMs + cliColdMs;
+    if (totalMs >= MAX_COLD_START_MS) {
+      throw new Error(
+        `Full-chain cold start (${Math.round(totalMs)}ms) exceeded ${MAX_COLD_START_MS}ms budget (compile=${Math.round(compileMs)}ms, serverBoot=${Math.round(serverBootMs)}ms, cli=${Math.round(cliColdMs)}ms)`,
+      );
+    }
+    return `${lockRes.stdout.trim()}\n  Full-chain cold start=${Math.round(totalMs)}ms (< ${MAX_COLD_START_MS}ms): compile=${Math.round(compileMs)}ms + serverBoot=${Math.round(serverBootMs)}ms + cliDoctor=${Math.round(cliColdMs)}ms`;
+  } finally {
+    rmSync(serverBundle, { force: true });
+    rmSync(tmpDir, { recursive: true, force: true });
   }
 }
 
@@ -562,8 +700,10 @@ if (!skipTests) {
 }
 results.push(await runFnStep("8. Cold design_check Quality Gate (Positive + Negative)", checkColdDesignQualityGate));
 results.push(await runFnStep("9. Seeded CLI Doctor (12 Checks) & Entity Reconcile Parity Gate", checkCliDoctorAndEntityParity));
+results.push(await runFnStep("10. v1.0 Built-In Design Templates 0-Error Gate", checkV1TemplatesZeroErrorGate));
+results.push(await runFnStep("11. v1.0 SemVer Contract Lock & Full-Chain Cold Start < 3s Gate", checkV1ContractLockAndColdStart));
 if (!skipVisual) {
-  results.push(await runFnStep("10. Obscura Dual-Viewport Visual Gate", checkObscuraVisualGate));
+  results.push(await runFnStep("12. Obscura Dual-Viewport Visual Gate (10 Views)", checkObscuraVisualGate));
 }
 
 const failed = results.filter((r) => !r.ok);

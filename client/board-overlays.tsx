@@ -63,6 +63,7 @@ export const BoardOverlays = memo(function BoardOverlays({
   const GlobalEntitySearchModal = chunks?.GlobalEntitySearchModal;
   const CrossTreeGraphModal = chunks?.CrossTreeGraphModal;
   const EntityBacklinksPanel = chunks?.EntityBacklinksPanel;
+  const PortfolioViewsModal = chunks?.PortfolioViewsModal;
   const data = useBoardData();
   const overlayStatus = useBoardOverlayStatus();
   const boardActions = useBoardActions();
@@ -95,7 +96,7 @@ export const BoardOverlays = memo(function BoardOverlays({
     editorChangedElsewhere, latestEditorItem, detailSpace, detailOnOpenSpace,
     openDetail, openCreate, createSubtask, openEditor, updateDraft, replaceEditor, closePrimary, cancelEditor,
     dismissPrimary, openDesignFocus, closeDesignFocus, openDesignCreate, closeDesignCreate, openPoolManager, closePoolManager,
-    openArchive, openExport, openQuickPrompts, openLaunch, openOnboarding, openEntitySearch, openEntityGraph, openDetailMenu, openConfirmPurge,
+    openArchive, openExport, openQuickPrompts, openLaunch, openOnboarding, openEntitySearch, openEntityGraph, openPortfolioViews, openDetailMenu, openConfirmPurge,
     openMove, openReparent, openBindWorkspace, closeSub, setExternalOverlay,
   } = overlay;
 
@@ -129,6 +130,7 @@ export const BoardOverlays = memo(function BoardOverlays({
   const onboardingOpen = primary?.kind === "onboarding";
   const entitySearchOpen = primary?.kind === "entitySearch";
   const entityGraphOverlay = primary?.kind === "entityGraph" ? primary : null;
+  const portfolioViewsOverlay = primary?.kind === "portfolioViews" ? primary : null;
 
   const openEntityNode = useCallback((node: EntityNode) => {
     if (node.kind === "task") {
@@ -318,6 +320,7 @@ export const BoardOverlays = memo(function BoardOverlays({
   const menuActions: MenuAction[] = [
     ...(compact ? [
       { key: "entity-search", section: t("board.sectionTools"), label: t("entityGraph.searchTrigger"), icon: "Search", onPress: openEntitySearch },
+      { key: "portfolio-views", section: t("board.sectionTools"), label: t("entityGraph.portfolioTrigger"), icon: "LayoutDashboard", onPress: () => openPortfolioViews("portfolio") },
       { key: "entity-graph", section: t("board.sectionTools"), label: t("entityGraph.graphTrigger"), icon: "Network", onPress: () => openEntityGraph(null) },
     ] : []),
     ...archiveMenus,
@@ -639,6 +642,18 @@ export const BoardOverlays = memo(function BoardOverlays({
           poolId={filters.poolId}
           onClose={() => closePrimary(false)}
           onOpenNode={openEntityNode}
+        />
+      ) : null}
+      {portfolioViewsOverlay !== null && PortfolioViewsModal ? (
+        <PortfolioViewsModal
+          theme={theme}
+          hostId={hostId}
+          open={true}
+          compact={compact}
+          initialTab={portfolioViewsOverlay.initialTab}
+          onClose={() => closePrimary(false)}
+          onSelectNode={openEntityNode}
+          onInspectGraph={uid => openEntityGraph(uid)}
         />
       ) : null}
 

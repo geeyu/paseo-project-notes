@@ -6,7 +6,13 @@
  * outside `index.server.ts`.
  * Loaded lazily in-process via `server/cold-loader.ts` (zero subprocess overhead).
  */
+import mime from "mime";
 import { bindTranslator, type Translator } from "../shared/i18n";
+
+/** Looks up the MIME type of a file path using `mime` (kept out of `index.server.ts`). */
+export function lookupMimeType(filePath: string): string {
+  return mime.getType(filePath) ?? "application/octet-stream";
+}
 
 export {
   MAX_EXPORT_BYTES,
@@ -31,6 +37,16 @@ export { inlineHtml, createInlineAssetMemo } from "./canvas/inline";
 export { findByDcId, setInlineStyle, replaceText } from "./canvas/html-patch";
 export { compressToWebp } from "./canvas/compress";
 export { UI_TOKEN_PRESET_CSS } from "./canvas/generated-presets";
+export {
+  BUILTIN_DESIGN_TEMPLATES,
+  renderBuiltinTemplateFiles,
+} from "./canvas/template-builtins";
+export {
+  deleteDesignTemplate,
+  listDesignTemplates,
+  loadTemplateScaffold,
+  saveDesignAsTemplate,
+} from "./canvas/template-registry";
 
 /** Synchronizes the host bundle's live i18n translator into this pre-built sidecar module. */
 export function syncTranslator(next: Translator | null): void {

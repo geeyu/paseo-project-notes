@@ -10,6 +10,9 @@ import {
   designLibraryStartDesignOutputSchema,
   designLibraryUpdateMetaInputSchema,
   designLibraryUpdateMetaOutputSchema,
+  designTemplateIdSchema,
+  designTemplateMetaSchema,
+  designTemplateSaveInputSchema,
   exportRecordSchema,
   reportExportRpcInputSchema,
   reportExportRpcOutputSchema,
@@ -100,3 +103,31 @@ export const designLibraryCreateBlankRpc = /* @__PURE__ */ defineRpc({
   input: designLibraryCreateBlankInputSchema,
   output: designLibraryCreateBlankOutputSchema,
 });
+
+export const designTemplateListRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
+  name: "project-notes.design.templates.list",
+  input: z.object({}),
+  output: z.object({
+    templates: z.array(designTemplateMetaSchema),
+    warnings: z.array(z.string()).default([]),
+  }),
+}))();
+
+export const designTemplateSaveRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
+  name: "project-notes.design.templates.save",
+  input: designTemplateSaveInputSchema,
+  output: z.object({
+    template: designTemplateMetaSchema,
+  }),
+}))();
+
+export const designTemplateDeleteRpc = /* @__PURE__ */ (() => /* @__PURE__ */ defineRpc({
+  name: "project-notes.design.templates.delete",
+  input: z.object({
+    templateId: designTemplateIdSchema,
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    deleted: z.boolean(),
+  }),
+}))();

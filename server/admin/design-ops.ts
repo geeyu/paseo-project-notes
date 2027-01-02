@@ -226,9 +226,34 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     }
   }
 
+  let projectName = "";
+  if (projectId) {
+    const tax = await runtime.taxonomy.read().catch(() => null);
+    projectName = tax?.pools.find(p => p.id === projectId)?.name ?? "";
+  }
+
+  const templateScaffold = input.templateId
+    ? await (await loadColdExport({ ...(ctx.paseo ? { paseo: ctx.paseo } : {}), ...(runtime.env ? { env: runtime.env } : {}) })).loadTemplateScaffold(
+        input.templateId,
+        {
+          title: input.title,
+          ...(input.description ? { description: input.description } : {}),
+          ...(projectName ? { projectName } : {}),
+        },
+        {
+          env: runtime.env,
+          ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
+        },
+      )
+    : null;
+
   const inferredIntent = inferDesignIntent(`${input.title} ${input.description ?? ""}`);
-  const archetype: DesignArchetype = input.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
-  const kind: DesignKind = input.kind ?? defaultKindForArchetype(archetype);
+  const archetype: DesignArchetype = input.archetype ?? templateScaffold?.archetype ?? (input.kind === "one-pager" ? (inferredIntent.archetype === "diagram" ? "diagram" : "spec") : inferredIntent.archetype);
+  const kind: DesignKind = input.kind ?? templateScaffold?.kind ?? defaultKindForArchetype(archetype);
+  const effectiveTheme = input.theme ?? templateScaffold?.theme;
+  const manifestArtboards = input.artboards?.length
+    ? input.artboards.map(ab => ({ ...ab, file: ab.file ?? `${ab.id}.html` }))
+    : (templateScaffold?.artboards ?? []);
   const manifest: Manifest = manifestSchema.parse({
     version: 1,
     title: input.title,
@@ -237,7 +262,7 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     ...(input.description ? { description: input.description } : {}),
     ...(input.overview ? { overview: input.overview } : {}),
     ...(input.stages ? { stages: input.stages } : {}),
-    artboards: input.artboards.map(ab => ({ ...ab, file: ab.file ?? `${ab.id}.html` })),
+    artboards: manifestArtboards,
     ...(input.connections?.length ? { connections: input.connections } : {}),
     ...(input.storyOrder?.length ? { storyOrder: input.storyOrder } : {}),
   });
@@ -257,16 +282,21 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
   try {
     await writeFile(path.join(dir, MANIFEST_FILE), `${JSON.stringify(manifest, null, 2)}\n`, "utf8");
     await writeFile(path.join(dir, README_FILE), designGuide(archetype), "utf8");
-    if (input.theme) {
+    if (templateScaffold?.tokensCss && !input.theme) {
+      await writeFile(path.join(dir, "tokens.css"), templateScaffold.tokensCss, "utf8");
+    } else if (effectiveTheme) {
       const { UI_TOKEN_PRESET_CSS } = await loadColdExport({
         ...(ctx.paseo ? { paseo: ctx.paseo } : {}),
         ...(runtime.env ? { env: runtime.env } : {}),
       });
-      await writeFile(path.join(dir, "tokens.css"), UI_TOKEN_PRESET_CSS[input.theme], "utf8");
+      await writeFile(path.join(dir, "tokens.css"), UI_TOKEN_PRESET_CSS[effectiveTheme], "utf8");
     }
     for (const artboard of manifest.artboards) {
       if (artboardKind(artboard) !== "html") continue;
-      await writeFile(path.join(dir, artboard.file), placeholderHtml(manifest.title, artboard.title, archetype, input.theme), "utf8");
+      const templated = templateScaffold?.files[artboard.file];
+      const outPath = path.resolve(dir, artboard.file);
+      await mkdir(path.dirname(outPath), { recursive: true });
+      await writeFile(outPath, templated ?? placeholderHtml(manifest.title, artboard.title, archetype, effectiveTheme), "utf8");
     }
   } catch (error) {
     await rm(dir, { recursive: true, force: true }).catch(() => undefined);
@@ -341,7 +371,8 @@ export async function createDesign(runtime: AdminRuntime, raw: AdminDesignCreate
     key,
     slug: input.slug,
     archetype,
-    ...(input.theme ? { theme: input.theme, tokensFile: path.join(dir, "tokens.css") } : {}),
+    ...(input.templateId ? { templateId: input.templateId } : {}),
+    ...(effectiveTheme ? { theme: effectiveTheme, tokensFile: path.join(dir, "tokens.css") } : {}),
     directory: dir,
     manifest,
     authoringGuide: designAuthoringGuide({

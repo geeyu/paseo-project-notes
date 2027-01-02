@@ -8,7 +8,7 @@ import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
-import { formatEntityUid, type EntityNode } from "../shared/entity-graph";
+import { formatEntityUid, taskForkDesignBranchRpc, type EntityNode } from "../shared/entity-graph";
 import { designLibraryCreateBlankRpc, designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { ancestorChain, collectDescendantIds } from "../shared/tree";
 import { Banner, Button, Chip, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
@@ -122,17 +122,23 @@ export function NoteDetail({
   const [reparentOpen, setReparentOpen] = useState(false);
   const [linkDesignOpen, setLinkDesignOpen] = useState(false);
   const [unlinkingKey, setUnlinkingKey] = useState<string | null>(null);
+  const [forkingKey, setForkingKey] = useState<string | null>(null);
   const [actionError, setActionError] = useState<string | null>(null);
   const [cancelling, setCancelling] = useState(false);
   const [newDesignOpen, setNewDesignOpen] = useState(false);
   const [selectedProfileId, setSelectedProfileId] = useState<string | null>(null);
   const [agentMenuOpen, setAgentMenuOpen] = useState(false);
 
+  const mountedRef = useRef(true);
+  useEffect(() => {
+    mountedRef.current = true;
+    return () => { mountedRef.current = false; };
+  }, []);
   useEffect(() => { setRepairRevision(null); setActionError(null); }, [item.id, item.revision]);
   useEffect(() => {
     setSelectedProfileId(null); setAgentMenuOpen(false); setActivityOpen(false); setHistoryOpen(false);
     setMoveOpen(false); setReparentOpen(false); setLinkDesignOpen(false); setUnlinkingKey(null);
-    setImagePreview(null); setNewDesignOpen(false); onProfileChange?.(null);
+    setForkingKey(null); setImagePreview(null); setNewDesignOpen(false); onProfileChange?.(null);
   }, [item.id]);
 
   const onNestedOverlayChangeRef = useRef(onNestedOverlayChange);
@@ -147,6 +153,7 @@ export function NoteDetail({
   const listDesignLibrary = useRpc(designLibraryListRpc);
   const updateDesignMeta = useRpc(designLibraryUpdateMetaRpc);
   const createBlankDesign = useRpc(designLibraryCreateBlankRpc);
+  const forkDesignBranch = useRpc(taskForkDesignBranchRpc);
   const cancelQueuedRpcCall = useRpc(cancelQueuedRpc);
   const orchestrateDesign = useRpc(orchestrateRpc);
   const loadLaunchOptions = useRpc(launchOptionsRpc);
@@ -458,10 +465,30 @@ export function NoteDetail({
             canUnlink={canCreateDesign}
             busy={busy}
             unlinkingRef={unlinkingKey}
+            forkingRef={forkingKey}
             unlinkTestIdPrefix="detail-unlink-design"
             gap={space.sm}
             onOpenDesign={onOpenDesign ? entry => onOpenDesign(entry.slug ?? null, entry.key ?? null) : undefined}
             onOpenReport={onOpenDesignReport}
+            onForkDesignBranch={entry => {
+              if (!entry.key || !entry.slug || forkingKey) return;
+              const refKey = `${entry.key}/${entry.slug}`;
+              setForkingKey(refKey);
+              setActionError(null);
+              void forkDesignBranch({ taskId: item.id, designId: refKey })
+                .then(async res => {
+                  if (!mountedRef.current) return;
+                  await invalidateProjectNotesQueries(queryClient, hostId, { itemId: item.id, includeDesigns: true, includeTaskContext: true, includeDashboard: false });
+                  if (!mountedRef.current) return;
+                  toast?.show?.(t("entityGraph.forkBranchSuccess", { branch: res.branch, version: res.versionLabel }), { variant: "success" });
+                })
+                .catch(err => {
+                  if (mountedRef.current) setActionError(errorMessage(err, t("board.operationFailed")));
+                })
+                .finally(() => {
+                  if (mountedRef.current) setForkingKey(null);
+                });
+            }}
             onUnlinkDesign={entry => { void handleUnlinkDesign(entry); }}
           />
         </TaskLinkedDesignsSection>

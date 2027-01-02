@@ -3651,6 +3651,174 @@ export async function call(method, input) {
     case "project-notes.entity.link":
       return { ok: true };
 
+    case "project-notes.entity.portfolio": {
+      const searchRes = await call("project-notes.entity.search", { query: "", limit: 100 });
+      const allNodes = searchRes.items;
+      const poolsMap = new Map();
+      for (const proj of projects) {
+        if (proj.id === "__inbox__" || proj.retired) continue;
+        poolsMap.set(proj.id, {
+          poolId: proj.id,
+          poolName: proj.name,
+          color: "#2563eb",
+          repoCount: proj.repoIds?.length ?? 1,
+          activeSpaceCount: previewSpaces.filter(s => (s.entry || s).poolId === proj.id && (s.entry || s).state !== "archived").length,
+          taskCounts: { inbox: 0, todo: 0, doing: 0, done: 0, total: 0, overdue: 0, completionRate: 0 },
+          designCounts: { drafting: 0, inReview: 0, approved: 0, total: 0 },
+          blockingDecisions: [],
+          evidenceCount: 0,
+          latestEvidence: [],
+          health: "healthy",
+          healthReasons: [],
+          updatedAt: new Date(NOW).toISOString(),
+        });
+      }
+      for (const n of allNodes) {
+        const acc = n.poolId ? poolsMap.get(n.poolId) : null;
+        if (!acc) continue;
+        if (n.kind === "task") {
+          acc.taskCounts.total += 1;
+          if (n.status === "done") acc.taskCounts.done += 1;
+          else if (n.status === "doing") acc.taskCounts.doing += 1;
+          else if (n.status === "inbox") acc.taskCounts.inbox += 1;
+          else acc.taskCounts.todo += 1;
+        } else if (n.kind === "design") {
+          acc.designCounts.total += 1;
+          if (n.status === "approved") acc.designCounts.approved += 1;
+          else if (n.status === "in_review") acc.designCounts.inReview += 1;
+          else acc.designCounts.drafting += 1;
+          acc.evidenceCount += 1;
+          acc.latestEvidence.push({ kind: "baseline", title: `${n.title} (v1.0)`, ref: `${n.id}@v1.0`, entityUid: n.uid, updatedAt: n.updatedAt });
+        } else if (n.kind === "decision" && n.status === "open") {
+          acc.blockingDecisions.push({
+            uid: n.uid,
+            designId: `${n.meta?.designKey || "dsn"}/${n.meta?.designSlug || "design"}`,
+            designKey: n.meta?.designKey || "dsn",
+            designSlug: n.meta?.designSlug || "design",
+            designTitle: n.subtitle || n.title,
+            decisionId: n.meta?.decisionId || "d-preview",
+            title: n.title,
+            updatedAt: n.updatedAt,
+          });
+        }
+      }
+      const list = [...poolsMap.values()].map(p => {
+        p.taskCounts.completionRate = p.taskCounts.total ? Math.round((p.taskCounts.done / p.taskCounts.total) * 100) : 0;
+        if (p.blockingDecisions.length > 0) {
+          p.health = "blocked";
+          p.healthReasons = [pick(`${p.blockingDecisions.length} blocking decision(s)`, `${p.blockingDecisions.length} 项阻塞决策待拍板`)];
+        } else if (p.designCounts.inReview > 0) {
+          p.health = "at_risk";
+          p.healthReasons = [pick(`${p.designCounts.inReview} design(s) in review`, `${p.designCounts.inReview} 份设计待评审确认`)];
+        }
+        return p;
+      });
+      const totalActiveTasks = list.reduce((s, p) => s + p.taskCounts.inbox + p.taskCounts.todo + p.taskCounts.doing, 0);
+      const totalDoneTasks = list.reduce((s, p) => s + p.taskCounts.done, 0);
+      const total = totalActiveTasks + totalDoneTasks;
+      return {
+        generatedAt: new Date(NOW).toISOString(),
+        summary: {
+          totalProjects: list.length,
+          blockedProjects: list.filter(p => p.health === "blocked").length,
+          atRiskProjects: list.filter(p => p.health === "at_risk").length,
+          healthyProjects: list.filter(p => p.health === "healthy").length,
+          totalActiveTasks,
+          totalDoneTasks,
+          overallCompletionRate: total ? Math.round((totalDoneTasks / total) * 100) : 0,
+          totalDesigns: list.reduce((s, p) => s + p.designCounts.total, 0),
+          approvedDesigns: list.reduce((s, p) => s + p.designCounts.approved, 0),
+          totalBlockingDecisions: list.reduce((s, p) => s + p.blockingDecisions.length, 0),
+          totalEvidence: list.reduce((s, p) => s + p.evidenceCount, 0),
+        },
+        projects: list,
+      };
+    }
+
+    case "project-notes.entity.views.list":
+      return {
+        views: [
+          { id: "builtin-blocking-decisions", name: pick("Open decisions", "待拍板决策"), layout: "list", filters: { kinds: ["decision"], statuses: ["open"] }, pinned: true, sortOrder: -30, builtin: true, createdAt: minutes(60), updatedAt: minutes(60) },
+          { id: "builtin-active-work", name: pick("Active work & designs", "进行中任务与设计"), layout: "board", filters: { kinds: ["task", "design"] }, pinned: true, sortOrder: -20, builtin: true, createdAt: minutes(60), updatedAt: minutes(60) },
+          { id: "builtin-cross-tree", name: pick("Cross-tree canvas", "跨树实体总览"), layout: "canvas", filters: { kinds: ["task", "design", "space"] }, pinned: false, sortOrder: -10, builtin: true, createdAt: minutes(60), updatedAt: minutes(60) },
+        ],
+      };
+
+    case "project-notes.entity.views.save":
+      return {
+        view: {
+          id: input?.id || `view-${Date.now().toString(36)}`,
+          name: input?.name || "Saved view",
+          layout: input?.layout || "list",
+          filters: input?.filters || {},
+          pinned: Boolean(input?.pinned),
+          sortOrder: 0,
+          builtin: false,
+          createdAt: new Date(NOW).toISOString(),
+          updatedAt: new Date(NOW).toISOString(),
+        },
+      };
+
+    case "project-notes.entity.views.delete":
+      return { ok: true, deleted: true };
+
+    case "project-notes.entity.views.query": {
+      const searchRes = await call("project-notes.entity.search", { query: input?.filters?.query ?? "", kinds: input?.filters?.kinds, limit: input?.limit ?? 120 });
+      const items = searchRes.items;
+      const layout = input?.layout || "list";
+      const lanes = [
+        { key: "active", label: pick("Active / Review", "进行中 / 评审中"), items: items.filter(i => ["doing", "in_review", "active", "open"].includes(i.status)) },
+        { key: "queued", label: pick("Todo / Draft", "待启动 / 草稿"), items: items.filter(i => ["todo", "inbox", "drafting"].includes(i.status)) },
+        { key: "completed", label: pick("Done / Approved", "已完成 / 已定版"), items: items.filter(i => ["done", "approved", "resolved"].includes(i.status)) },
+      ].filter(l => l.items.length > 0);
+      const tree = items.map(node => ({ node, depth: node.parentUid ? 1 : 0, parentUid: node.parentUid ?? null }));
+      const graph = await call("project-notes.entity.graph", {});
+      const uidSet = new Set(items.map(n => n.uid));
+      const edges = graph.edges.filter(e => uidSet.has(e.fromUid) && uidSet.has(e.toUid));
+      return { layout, total: items.length, items, lanes, tree, edges, generatedAt: new Date(NOW).toISOString() };
+    }
+
+    case "project-notes.task.fork_design_branch":
+      return {
+        taskId: input?.taskId ?? "task-preview",
+        designId: input?.designId ?? "dsn-preview/flow",
+        designKey: "dsn-preview",
+        designSlug: "flow",
+        branch: input?.branch ?? "task-preview",
+        versionId: "v2",
+        versionLabel: "v2",
+        linkCreated: false,
+      };
+
+    case "project-notes.design.templates.list":
+      return {
+        templates: [
+          { id: "arch-blueprint", name: pick("Architecture Blueprint", "系统架构与数据流蓝图"), description: pick("3-tier SVG architecture diagram", "三层架构 SVG 拓扑图"), archetype: "diagram", category: "architecture", theme: "editorial-paper", artboardCount: 1, tags: ["architecture"], source: "builtin" },
+          { id: "api-contract", name: pick("API Contract Spec", "API 与数据契约规格"), description: pick("API endpoints & error matrix", "接口路径与错误码契约"), archetype: "spec", category: "api", theme: "minimal-tool", artboardCount: 1, tags: ["api"], source: "builtin" },
+          { id: "mobile-prototype", name: pick("390px Mobile Prototype", "390px 移动交互原型"), description: pick("Mobile-first interactive flow", "移动优先单列交互原型"), archetype: "ui", category: "mobile", theme: "glass-ios", artboardCount: 1, tags: ["mobile"], source: "builtin" },
+          { id: "data-dashboard", name: pick("Metrics Dashboard", "多指标数据与告警看板"), description: pick("Dark high-contrast KPI matrix", "深色高对比 KPI 指标看板"), archetype: "ui", category: "dashboard", theme: "obsidian-dark", artboardCount: 1, tags: ["dashboard"], source: "builtin" },
+        ],
+        warnings: [],
+      };
+
+    case "project-notes.design.templates.save":
+      return {
+        template: {
+          id: input?.templateId ?? "custom-tpl",
+          name: input?.name ?? "Custom template",
+          description: input?.description ?? "",
+          archetype: "ui",
+          category: input?.category ?? "custom",
+          artboardCount: 1,
+          tags: input?.tags ?? [],
+          source: "local",
+          updatedAt: new Date(NOW).toISOString(),
+        },
+      };
+
+    case "project-notes.design.templates.delete":
+      return { ok: true, deleted: true };
+
     default:
       throw new Error(pick(`Unmocked preview RPC: ${method}`, `未模拟的 RPC：${method}`));
   }

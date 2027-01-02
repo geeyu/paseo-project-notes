@@ -1,7 +1,10 @@
 import type { Command } from "commander";
 import { uiTokenThemeSchema } from "../../shared/admin-contract";
 import { designArchetypeSchema, designLifecycleStateSchema } from "../../shared/canvas/design";
+import { parseDesignRef } from "../../shared/links";
+import { designTemplateCategorySchema } from "../../shared/report-schema";
 import { t } from "../../shared/text";
+import { deleteDesignTemplate, listDesignTemplates, saveDesignAsTemplate } from "../canvas/template-registry";
 import {
   CliError,
   formatDesignRows,
@@ -30,7 +33,12 @@ export const DESIGN_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
       { name: "show", values: ["design", "slug", "workspace"] },
       {
         name: "create",
-        values: ["slug", "title", "archetype", "theme", "body", "body-file", "pool", "project", "task", "workspace"],
+        values: ["slug", "title", "template", "archetype", "theme", "body", "body-file", "pool", "project", "task", "workspace"],
+        flags: ["no-bind-space"],
+      },
+      {
+        name: "templates",
+        values: ["id", "template", "design", "name", "title", "slug", "description", "category", "tags", "pool", "project", "task", "workspace"],
         flags: ["no-bind-space"],
       },
       { name: "check", values: ["design", "slug", "workspace"] },
@@ -48,10 +56,11 @@ export const DESIGN_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
 ];
 
 export const DESIGN_SUBCOMMAND_HELP: Record<string, string> = {
-  design: `Usage: notes design <ls|show|create|check|submit-review|start-revision|implementing|delivered|archive|unarchive|rename|share> [options]
+  design: `Usage: notes design <ls|show|create|check|templates|submit-review|start-revision|implementing|delivered|archive|unarchive|rename|share> [options]
   ls [--project <poolId>] [--lifecycle drafting|in_review|approved] [--archetype diagram|spec|ui] [--task <id>] [--workspace <id>] [--unlinked] [--all|--include-archived] [--query <text>] [--json]
   show <designId|slug> [--json]
-  create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--theme ${THEME_LIST}] [--project <poolId>] [--task id1,id2] [--no-bind-space] [--json]
+  create --slug <slug> --title <title> [--archetype diagram|spec|ui] [--template <id>] [--theme ${THEME_LIST}] [--project <poolId>] [--task id1,id2] [--no-bind-space] [--json]
+  templates <list|save|delete|scaffold> [options] [--json]
   check <designId|slug> [--json]
   submit-review|start-revision|implementing|delivered|archive|unarchive <designId|slug> [--reason <text>] [--commit <sha>] [--branch <name>] [--task <id>] [--summary <text>] [--force] [--json]
   rename <designId|slug> --title <title> [--json]
@@ -104,7 +113,8 @@ export async function runDesignCommand(args: ParsedArgs, commandCtx: AdminComman
     const slug = args.values.get("slug") ?? args.positionals[1];
     const title = args.values.get("title") ?? slug;
     if (!slug || !title) throw new CliError(t("cli.adminRequires", { command: "design create", arg: "--slug <slug> --title <title>" }));
-    const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : "diagram";
+    const templateId = args.values.get("template");
+    const archetype = args.values.has("archetype") ? designArchetypeSchema.parse(args.values.get("archetype")) : (templateId ? undefined : "diagram");
     const theme = args.values.has("theme") ? uiTokenThemeSchema.parse(args.values.get("theme")) : undefined;
     const hasProjectFlag = args.values.has("pool") || args.values.has("project");
     const projectId = hasProjectFlag
@@ -114,16 +124,81 @@ export async function runDesignCommand(args: ParsedArgs, commandCtx: AdminComman
     const data = await service.createDesign({
       slug,
       title,
-      archetype,
+      ...(templateId ? { templateId } : {}),
+      ...(archetype ? { archetype } : {}),
       ...(theme ? { theme } : {}),
       description: await readBody(args, deps),
       ...(projectId !== undefined ? { projectId } : {}),
       ...(taskIds !== undefined ? { taskIds } : {}),
       bindCurrentSpace: !args.flags.has("no-bind-space"),
-      artboards: [{ id: "main", title, width: 1440, layout: archetype === "diagram" ? "diagram" : "flow" }],
+      ...(!templateId ? { artboards: [{ id: "main", title, width: 1440, layout: archetype === "diagram" ? "diagram" : "flow" }] } : {}),
     }, ctx);
     emit(`Created design ${data.designId} at ${data.directory}`, data);
     return 0;
+  }
+
+  if (action === "templates") {
+    const sub = args.positionals[1] ?? "list";
+    if (sub === "list" || sub === "ls") {
+      const data = await listDesignTemplates({ env: deps.env });
+      const lines = data.templates.map(tpl => `[${tpl.source}/${tpl.archetype}] ${tpl.id}\t${tpl.name} — ${tpl.description}`);
+      emit(lines.join("\n"), data);
+      return 0;
+    }
+    if (sub === "save") {
+      const designRefArg = args.values.get("design") ?? args.positionals[2];
+      const templateId = args.values.get("id") ?? args.values.get("template");
+      const name = args.values.get("name") ?? args.values.get("title") ?? templateId;
+      if (!designRefArg || !templateId || !name) {
+        throw new CliError(t("cli.adminRequires", { command: "design templates save", arg: "<designId> --id <templateId> --name <name>" }));
+      }
+      const parsed = parseDesignRef(designRefArg.trim());
+      if (!parsed) throw new CliError(`Invalid designId "${designRefArg}" (expected "<key>/<slug>")`);
+      const category = args.values.has("category") ? designTemplateCategorySchema.parse(args.values.get("category")) : "custom";
+      const tags = args.values.has("tags") ? splitCsv(args.values.get("tags")) : undefined;
+      const template = await saveDesignAsTemplate({
+        designKey: parsed.key,
+        designSlug: parsed.slug,
+        templateId,
+        name,
+        ...(args.values.has("description") ? { description: args.values.get("description") } : {}),
+        category,
+        ...(tags ? { tags } : {}),
+        env: deps.env,
+      });
+      emit(`Saved design template "${template.id}" (${template.name})`, { template });
+      return 0;
+    }
+    if (sub === "delete" || sub === "rm") {
+      const templateId = args.positionals[2] ?? args.values.get("id") ?? args.values.get("template");
+      if (!templateId) throw new CliError(t("cli.adminRequires", { command: "design templates delete", arg: "<templateId>" }));
+      const deleted = await deleteDesignTemplate({ templateId, env: deps.env });
+      emit(deleted ? `Deleted template ${templateId}` : `Template ${templateId} not found`, { ok: true, deleted });
+      return 0;
+    }
+    if (sub === "scaffold") {
+      const templateId = args.values.get("template") ?? args.values.get("id") ?? args.positionals[2];
+      const slug = args.values.get("slug");
+      const title = args.values.get("title") ?? slug;
+      if (!templateId || !slug || !title) {
+        throw new CliError(t("cli.adminRequires", { command: "design templates scaffold", arg: "--template <id> --slug <slug> --title <title>" }));
+      }
+      const hasProjectFlag = args.values.has("pool") || args.values.has("project");
+      const projectId = hasProjectFlag ? nullableOption(args.values.get("pool") ?? args.values.get("project")) : undefined;
+      const taskIds = args.values.has("task") ? splitCsv(args.values.get("task")) : undefined;
+      const data = await service.createDesign({
+        slug,
+        title,
+        templateId,
+        ...(args.values.has("description") ? { description: args.values.get("description") } : {}),
+        ...(projectId !== undefined ? { projectId } : {}),
+        ...(taskIds !== undefined ? { taskIds } : {}),
+        bindCurrentSpace: !args.flags.has("no-bind-space"),
+      }, ctx);
+      emit(`Scaffolded design ${data.designId} from template "${templateId}"`, data);
+      return 0;
+    }
+    throw new CliError(t("cli.adminUnknownAction", { command: "design templates", action: sub }));
   }
 
   if (action === "check") {

@@ -300,6 +300,20 @@ export const discardRevision = /* @__PURE__ */ (() => defineRpc({
   output: z.object({ workflow: designWorkflowFileSchema }),
 }))();
 
+export const decisionTaskSyncItemSchema = /* @__PURE__ */ (() => z.object({
+  taskId: z.string(),
+  taskTitle: z.string(),
+  status: z.enum(["synced", "skipped_locked", "skipped_done", "skipped_full"]),
+  workspaceId: z.string().nullable(),
+}))();
+
+export const decisionSyncSummarySchema = /* @__PURE__ */ (() => z.object({
+  syncedCount: z.number().int().nonnegative(),
+  skippedLockedCount: z.number().int().nonnegative(),
+  tasks: z.array(decisionTaskSyncItemSchema),
+  handoverPrompt: z.string().nullable(),
+}))();
+
 /** User resolves (or re-resolves) a design decision. */
 export const resolveDecision = /* @__PURE__ */ (() => defineRpc({
   name: "project-notes.canvas.resolve_decision",
@@ -308,7 +322,11 @@ export const resolveDecision = /* @__PURE__ */ (() => defineRpc({
     chosenOptionId: slugSchema.nullable().optional(),
     resolutionNote: z.string().max(2000).optional(),
   }),
-  output: z.object({ decision: designDecisionSchema, workflow: designWorkflowFileSchema }),
+  output: z.object({
+    decision: designDecisionSchema,
+    workflow: designWorkflowFileSchema,
+    decisionSync: decisionSyncSummarySchema.optional(),
+  }),
 }))();
 
 /** User sends a baseline's change summary to an active implementation agent. */

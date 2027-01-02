@@ -88,6 +88,7 @@ export function DesktopOverview(props: DesktopOverviewProps) {
   const onResolveDecision = props.onResolveDecision ?? ((id: string, opt: string | null) => session!.resolveDecision(id, opt));
   const onReopenDecision = props.onReopenDecision ?? session?.reopenDecision;
   const onUndoReconcile = props.onUndoReconcile ?? session?.undoReconcile;
+  const onSaveAsTemplate = session?.saveAsTemplate;
   const metaInfo = ui?.metaInfo;
   const onOpenMetaLinks = ui?.openMetaLinks;
   const dirSegments = view.directory ? view.directory.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean) : [];
@@ -179,6 +180,32 @@ export function DesktopOverview(props: DesktopOverviewProps) {
                   })}
                 >
                   <Icon name="Network" size={12} color={colors.foregroundMuted} />
+                </Pressable>
+              ) : null}
+              {onSaveAsTemplate && !readOnly ? (
+                <Pressable
+                  testID="overview-save-template-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("saveAsTemplate")}
+                  onPress={() => { void onSaveAsTemplate(); }}
+                  style={({ pressed }) => ({
+                    flexShrink: 0,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    minHeight: 26,
+                    paddingHorizontal: space.sm,
+                    justifyContent: "center",
+                    borderRadius: radius.sm + 1,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                  })}
+                >
+                  <Icon name="BookmarkPlus" size={12} color={colors.foregroundMuted} />
+                  <Text style={{ ...NO_WRAP_LABEL, color: colors.foreground, fontSize: fontSize.meta, fontWeight: "500" }}>
+                    {t("saveAsTemplate")}
+                  </Text>
                 </Pressable>
               ) : null}
               {onOpenMetaLinks ? (

@@ -6,6 +6,13 @@ import {
   entityGraphSnapshotSchema,
   entityNodeKindSchema,
   entityNodeSchema,
+  portfolioRollupOutputSchema,
+  savedViewFiltersSchema,
+  savedViewLayoutSchema,
+  savedViewQueryOutputSchema,
+  savedViewSchema,
+  taskForkDesignBranchInputSchema,
+  taskForkDesignBranchOutputSchema,
 } from "./entity-graph-schema";
 
 export * from "./entity-graph-schema";
@@ -69,4 +76,63 @@ export const entityLinkMutateRpc = defineRpc({
   output: z.object({
     ok: z.literal(true),
   }),
+});
+
+export const entityPortfolioRpc = defineRpc({
+  name: "project-notes.entity.portfolio",
+  input: z.object({
+    includeUnassigned: z.boolean().optional(),
+  }),
+  output: portfolioRollupOutputSchema,
+});
+
+export const entityListViewsRpc = defineRpc({
+  name: "project-notes.entity.views.list",
+  input: z.object({}),
+  output: z.object({
+    views: z.array(savedViewSchema),
+  }),
+});
+
+export const entitySaveViewRpc = defineRpc({
+  name: "project-notes.entity.views.save",
+  input: z.object({
+    id: z.string().min(1).max(80).optional(),
+    name: z.string().trim().min(1).max(80),
+    layout: savedViewLayoutSchema,
+    filters: savedViewFiltersSchema.default({}),
+    pinned: z.boolean().optional(),
+    sortOrder: z.number().int().optional(),
+  }),
+  output: z.object({
+    view: savedViewSchema,
+  }),
+});
+
+export const entityDeleteViewRpc = defineRpc({
+  name: "project-notes.entity.views.delete",
+  input: z.object({
+    id: z.string().min(1).max(80),
+  }),
+  output: z.object({
+    ok: z.literal(true),
+    deleted: z.boolean(),
+  }),
+});
+
+export const entityQueryViewRpc = defineRpc({
+  name: "project-notes.entity.views.query",
+  input: z.object({
+    viewId: z.string().min(1).max(80).optional(),
+    layout: savedViewLayoutSchema.optional(),
+    filters: savedViewFiltersSchema.optional(),
+    limit: z.number().int().min(1).max(200).default(120),
+  }),
+  output: savedViewQueryOutputSchema,
+});
+
+export const taskForkDesignBranchRpc = defineRpc({
+  name: "project-notes.task.fork_design_branch",
+  input: taskForkDesignBranchInputSchema,
+  output: taskForkDesignBranchOutputSchema,
 });

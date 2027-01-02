@@ -22,6 +22,7 @@ import {
   updateComment,
 } from "../shared/canvas/rpc";
 import type { DesignLibraryEntryView } from "../shared/report-schema";
+import { designTemplateSaveRpc } from "../shared/report-rpc";
 import { reopenDecisionRpc, undoReconcileDesignRpc } from "../shared/reconcile";
 import { readDashboardRpc } from "../shared/board";
 import { launchOptionsRpc, orchestrateRpc, type LaunchReceipt } from "../shared/launch";
@@ -190,6 +191,7 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
   const callReopenDecision = useRpc(reopenDecisionRpc), callUndoReconcile = useRpc(undoReconcileDesignRpc);
   const callRunDesignGate = useRpc(runDesignGate);
   const callSyncRevisionToDev = useRpc(syncRevisionToDev), callGetReport = useRpc(getReport);
+  const callSaveTemplate = useRpc(designTemplateSaveRpc);
   return useMemo<CallRpc>(() => createRpcDispatcher<CallRpc>([
     [listDesigns, callList], [getDesign, callGet], [getDesignVersion, callVersion],
     [addComment, callAddComment], [updateComment, callUpdateComment], [deleteComment, callDeleteComment],
@@ -200,9 +202,10 @@ export function useDesignCanvasHostRpc(extra?: readonly ExtraRpcEntry[]): CallRp
     [reopenDecisionRpc, callReopenDecision], [undoReconcileDesignRpc, callUndoReconcile],
     [runDesignGate, callRunDesignGate],
     [syncRevisionToDev, callSyncRevisionToDev], [getReport, callGetReport],
+    [designTemplateSaveRpc, callSaveTemplate],
     [readDashboardRpc, callDashboard], [workflowsReadRpc, callWorkflows], [orchestrateRpc, callOrchestrate], [launchOptionsRpc, callLaunchOptions],
     ...(extra ?? []),
-  ]), [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
+  ]), [callList, callGet, callVersion, callAddComment, callUpdateComment, callDeleteComment, callMarkSent, callPublish, callHandoff, callSubmitReview, callApprove, callStartRevision, callDiscardRevision, callResolveDecision, callReopenDecision, callUndoReconcile, callRunDesignGate, callSyncRevisionToDev, callGetReport, callSaveTemplate, callDashboard, callWorkflows, callOrchestrate, callLaunchOptions, extra]);
 }
 
 /** Shared implementation-handoff action used by both the desktop workbench and mobile viewer. */

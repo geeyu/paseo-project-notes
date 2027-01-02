@@ -63,6 +63,7 @@ const EXPECTED_CURRENT_TABLES = new Set([
   "domain_events",
   "entity_index_meta",
   "entities_fts",
+  "saved_views",
 ]);
 
 function scanDiskDesigns(designsRoot: string): Set<string> {

@@ -213,3 +213,155 @@ export function parseDecisionEntityId(rawId: string): { key: string; slug: strin
   if (key === "." || key === ".." || slug === "." || slug === "..") return null;
   return { key, slug, decisionId };
 }
+
+// ---- v1.0 Saved Views, Portfolio Rollup & Task↔Design Synergy ----
+
+export const SAVED_VIEW_LAYOUTS = ["list", "tree", "board", "canvas"] as const;
+export const savedViewLayoutSchema = z.enum(SAVED_VIEW_LAYOUTS);
+export type SavedViewLayout = z.infer<typeof savedViewLayoutSchema>;
+
+export const savedViewSortSchema = z.enum(["updated_desc", "title_asc", "status"]);
+export type SavedViewSort = z.infer<typeof savedViewSortSchema>;
+
+export const savedViewFiltersSchema = z.object({
+  kinds: z.array(entityNodeKindSchema).max(5).optional(),
+  statuses: z.array(z.string().min(1).max(40)).max(20).optional(),
+  tags: z.array(z.string().min(1).max(40)).max(20).optional(),
+  poolIds: z.array(z.string().min(1).max(160)).max(30).optional(),
+  query: z.string().max(300).optional(),
+  sortBy: savedViewSortSchema.optional(),
+});
+export type SavedViewFilters = z.infer<typeof savedViewFiltersSchema>;
+
+export const savedViewSchema = z.object({
+  id: z.string().min(1).max(80),
+  name: z.string().trim().min(1).max(80),
+  layout: savedViewLayoutSchema,
+  filters: savedViewFiltersSchema.default({}),
+  pinned: z.boolean().default(false),
+  sortOrder: z.number().int().default(0),
+  builtin: z.boolean().optional(),
+  createdAt: z.string(),
+  updatedAt: z.string(),
+});
+export type SavedView = z.infer<typeof savedViewSchema>;
+
+export const savedViewLaneSchema = z.object({
+  key: z.string(),
+  label: z.string(),
+  items: z.array(entityNodeSchema),
+});
+export type SavedViewLane = z.infer<typeof savedViewLaneSchema>;
+
+export const savedViewTreeItemSchema = z.object({
+  node: entityNodeSchema,
+  depth: z.number().int().nonnegative(),
+  parentUid: z.string().nullable(),
+});
+export type SavedViewTreeItem = z.infer<typeof savedViewTreeItemSchema>;
+
+export const savedViewQueryOutputSchema = z.object({
+  layout: savedViewLayoutSchema,
+  total: z.number().int().nonnegative(),
+  items: z.array(entityNodeSchema),
+  lanes: z.array(savedViewLaneSchema),
+  tree: z.array(savedViewTreeItemSchema),
+  edges: z.array(entityRelationEdgeSchema),
+  generatedAt: z.string(),
+});
+export type SavedViewQueryOutput = z.infer<typeof savedViewQueryOutputSchema>;
+
+export const portfolioHealthSchema = z.enum(["healthy", "at_risk", "blocked"]);
+export type PortfolioHealth = z.infer<typeof portfolioHealthSchema>;
+
+export const portfolioBlockingDecisionSchema = z.object({
+  uid: z.string(),
+  designId: z.string(),
+  designKey: z.string(),
+  designSlug: z.string(),
+  designTitle: z.string(),
+  decisionId: z.string(),
+  title: z.string(),
+  updatedAt: z.string(),
+});
+export type PortfolioBlockingDecision = z.infer<typeof portfolioBlockingDecisionSchema>;
+
+export const portfolioEvidenceItemSchema = z.object({
+  kind: z.enum(["report", "baseline", "snapshot"]),
+  title: z.string(),
+  ref: z.string(),
+  entityUid: z.string(),
+  updatedAt: z.string(),
+});
+export type PortfolioEvidenceItem = z.infer<typeof portfolioEvidenceItemSchema>;
+
+export const portfolioProjectRollupSchema = z.object({
+  poolId: z.string().nullable(),
+  poolName: z.string(),
+  color: z.string().nullable().optional(),
+  repoCount: z.number().int().nonnegative(),
+  activeSpaceCount: z.number().int().nonnegative(),
+  taskCounts: z.object({
+    inbox: z.number().int().nonnegative(),
+    todo: z.number().int().nonnegative(),
+    doing: z.number().int().nonnegative(),
+    done: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+    overdue: z.number().int().nonnegative(),
+    completionRate: z.number().min(0).max(100),
+  }),
+  designCounts: z.object({
+    drafting: z.number().int().nonnegative(),
+    inReview: z.number().int().nonnegative(),
+    approved: z.number().int().nonnegative(),
+    total: z.number().int().nonnegative(),
+  }),
+  blockingDecisions: z.array(portfolioBlockingDecisionSchema),
+  evidenceCount: z.number().int().nonnegative(),
+  latestEvidence: z.array(portfolioEvidenceItemSchema),
+  health: portfolioHealthSchema,
+  healthReasons: z.array(z.string()),
+  updatedAt: z.string(),
+});
+export type PortfolioProjectRollup = z.infer<typeof portfolioProjectRollupSchema>;
+
+export const portfolioRollupOutputSchema = z.object({
+  generatedAt: z.string(),
+  summary: z.object({
+    totalProjects: z.number().int().nonnegative(),
+    blockedProjects: z.number().int().nonnegative(),
+    atRiskProjects: z.number().int().nonnegative(),
+    healthyProjects: z.number().int().nonnegative(),
+    totalActiveTasks: z.number().int().nonnegative(),
+    totalDoneTasks: z.number().int().nonnegative(),
+    overallCompletionRate: z.number().min(0).max(100),
+    totalDesigns: z.number().int().nonnegative(),
+    approvedDesigns: z.number().int().nonnegative(),
+    totalBlockingDecisions: z.number().int().nonnegative(),
+    totalEvidence: z.number().int().nonnegative(),
+  }),
+  projects: z.array(portfolioProjectRollupSchema),
+});
+export type PortfolioRollupOutput = z.infer<typeof portfolioRollupOutputSchema>;
+
+export const taskForkDesignBranchInputSchema = z.object({
+  taskId: z.string().min(1).max(160),
+  designId: z.string().min(1).max(260).optional(),
+  branch: z.string().trim().min(1).max(64).optional(),
+  fromVersionId: z.string().min(1).max(64).optional(),
+  label: z.string().trim().min(1).max(80).optional(),
+  note: z.string().max(1000).optional(),
+});
+export type TaskForkDesignBranchInput = z.infer<typeof taskForkDesignBranchInputSchema>;
+
+export const taskForkDesignBranchOutputSchema = z.object({
+  taskId: z.string(),
+  designId: z.string(),
+  designKey: z.string(),
+  designSlug: z.string(),
+  branch: z.string(),
+  versionId: z.string(),
+  versionLabel: z.string(),
+  linkCreated: z.boolean(),
+});
+export type TaskForkDesignBranchOutput = z.infer<typeof taskForkDesignBranchOutputSchema>;

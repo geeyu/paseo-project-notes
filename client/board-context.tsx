@@ -272,6 +272,7 @@ export interface BoardOverlayContextValue {
   openOnboarding(): void;
   openEntitySearch(): void;
   openEntityGraph(focusUid?: string | null): void;
+  openPortfolioViews(initialTab?: "portfolio" | "views"): void;
   openBoardMenu(): void;
   openViewMenu(): void;
   openDetailMenu(): void;

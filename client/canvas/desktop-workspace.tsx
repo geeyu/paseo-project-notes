@@ -14,6 +14,7 @@ import {
 } from "../../shared/canvas/workflow-presenter";
 import { sanitizeDisplayTitle } from "../../shared/display-labels";
 import type { DesignLibraryEntryView } from "../../shared/report";
+import { designTemplateSaveRpc } from "../../shared/report-rpc";
 import { t as sharedT } from "../../shared/text";
 import { fontSize, radius, SingleLineText, space, toneColor } from "../kit";
 import { openExternalLink } from "../open-url";
@@ -207,6 +208,7 @@ export function DesktopWorkspace({
   const [roundExpanded, setRoundExpanded] = useState<Record<string, boolean>>({});
   const [tweakDraft, setTweakDraft] = useState<TweakValues>({});
   const [commandPaletteOpen, setCommandPaletteOpen] = useState(false);
+  const savingTemplateRef = useRef(false);
   const [addArtboardOpen, setAddArtboardOpen] = useState(false);
   const [editContentTarget, setEditContentTarget] = useState<ArtboardView | null>(null);
   const [editBoardDraft, setEditBoardDraft] = useState<{ id: string; title: string; width: string } | null>(null);
@@ -1141,6 +1143,29 @@ export function DesktopWorkspace({
     forkVersion: desktopVersions.forkVersion,
     switchVersion: desktopVersions.switchVersion,
     setPrimaryVersion: desktopVersions.setPrimaryVersion,
+    saveAsTemplate: !isReadOnly && effectiveDesignKey && entry.slug ? async () => {
+      if (savingTemplateRef.current) return;
+      savingTemplateRef.current = true;
+      const slugPart = entry.slug.toLowerCase().replace(/[^a-z0-9-]+/g, "-").replace(/^-+|-+$/g, "").slice(0, 32) || "design";
+      const keySuffix = effectiveDesignKey.toLowerCase().replace(/[^a-z0-9]/g, "").slice(-4);
+      const safeId = `${slugPart}${keySuffix ? `-${keySuffix}` : ""}-tpl`;
+      const tplName = (manifest?.title ?? entry.title ?? entry.slug).slice(0, 80);
+      try {
+        await callRpc(designTemplateSaveRpc, {
+          designId: `${effectiveDesignKey}/${entry.slug}`,
+          templateId: safeId,
+          name: tplName,
+          ...(manifest?.description ? { description: manifest.description.slice(0, 300) } : {}),
+          category: "custom",
+        });
+        await queryClient.invalidateQueries({ queryKey: queryKeys.designTemplates(resolvedHostId) });
+        toast?.show?.(t("saveAsTemplateSuccess", { name: tplName }), { variant: "success" });
+      } catch (err) {
+        toast?.show?.(t("actionFailed", { error: err instanceof Error ? err.message : String(err) }), { variant: "error" });
+      } finally {
+        savingTemplateRef.current = false;
+      }
+    } : undefined,
   };
 
   const uiContextValue: CanvasUiContextValue = {

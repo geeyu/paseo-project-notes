@@ -823,7 +823,7 @@ describe("desktop primary actions", () => {
     await press(root, "更多操作");
     const menuNode = root.findAll(node => is(node, "Modal") && node.props.title === "更多操作").at(-1)!;
     const menuLabels = menuNode.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string").map(node => node.props.accessibilityLabel as string);
-    expect(menuLabels).toEqual(["全局瞬搜 (⌘K)", "关系图谱", "已完成", "回收站", "指令库 (0)", "项目管理", "多选", "分享管理", "使用引导"]);
+    expect(menuLabels).toEqual(["全局瞬搜 (⌘K)", "组合大盘", "关系图谱", "已完成", "回收站", "指令库 (0)", "项目管理", "多选", "分享管理", "使用引导"]);
     expect(texts(menuNode).join("\n")).not.toContain("视图类型");
     expect(texts(menuNode).join("\n")).toContain("归档");
     await press(root, "多选");
