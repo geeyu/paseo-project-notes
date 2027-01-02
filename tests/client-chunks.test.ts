@@ -75,7 +75,7 @@ const iframeRuntimeChunks = [
 /** Per-chunk byte budgets (~12-18% headroom above measured sizes; tight enough to catch any regression in mangle, marked/fuse isolation, runtime dedup, or locale pruning). */
 const CHUNK_BYTE_BUDGETS: Record<string, number> = {
   ui: 700_000,
-  cockpit: 415_000,
+  cockpit: 230_000,
   dialogs: 315_000,
   "design-desktop": 400_000,
   "design-mobile": 300_000,
@@ -329,6 +329,22 @@ describe("client chunks", () => {
     expect(desktopCode).toContain(canvasEn.reportKind_review);
   });
 
+  it("keeps cockpit-chunk free of ui.tsx, launch-ui.tsx, design-popover.tsx, task-create-sheet.tsx, and keeps design-canvas-view out of index.client.tsx", async () => {
+    const [cockpitInputs, bootInputs] = await Promise.all([
+      bundleInputs("cockpit-chunk.client.tsx"),
+      bundleInputs("index.client.tsx"),
+    ]);
+
+    expect(cockpitInputs).not.toContain("client/ui.tsx");
+    expect(cockpitInputs).not.toContain("client/launch-ui.tsx");
+    expect(cockpitInputs).not.toContain("client/design-popover.tsx");
+    expect(cockpitInputs).not.toContain("client/task-create-sheet.tsx");
+    expect(cockpitInputs).not.toContain("client/editor.tsx");
+    expect(cockpitInputs).not.toContain("client/design-canvas-view.tsx");
+
+    expect(bootInputs).not.toContain("client/design-canvas-view.tsx");
+  });
+
   it("keeps design-share-html.ts and HTML report renderers out of ui-chunk and index.client.tsx", async () => {
     const uiInputs = await bundleInputs("ui-chunk.client.tsx");
     const bootInputs = await bundleInputs("index.client.tsx");
@@ -394,14 +410,25 @@ describe("client chunks", () => {
     }
   });
 
-  it("accepts and serves every configured chunk through the getClientChunk RPC schema and server handler", async () => {
-    let handler: ((input: unknown) => Promise<unknown>) | undefined;
-    registerClientChunks({
-      handle: ((_rpc: unknown, fn: (input: unknown) => Promise<unknown>) => {
-        handler = fn;
-      }) as never,
-    });
+  it("accepts and serves every configured chunk through the getClientChunk RPC schema and lazy disk server handler", async () => {
+    let handler: ((input: unknown, context?: unknown) => Promise<unknown>) | undefined;
+    const readCounts = new Map<string, number>();
+    registerClientChunks(
+      {
+        handle: ((_rpc: unknown, fn: (input: unknown, context?: unknown) => Promise<unknown>) => {
+          handler = fn;
+        }) as never,
+      },
+      {
+        readFileText: async filePath => {
+          readCounts.set(filePath, (readCounts.get(filePath) ?? 0) + 1);
+          return readFile(filePath, "utf8");
+        },
+      },
+    );
     expect(handler).toBeTypeOf("function");
+    // Registration must not read any chunk file from disk until the first RPC arrives.
+    expect(readCounts.size).toBe(0);
 
     for (const name of [...chunks.map(c => c.name), ...iframeRuntimeChunks.map(c => c.name)]) {
       const manifest = manifests[name]!;
@@ -411,7 +438,50 @@ describe("client chunks", () => {
       expect(parsedOutput.name).toBe(name);
       expect(parsedOutput.hash).toBe(manifest.hash);
       expect(parsedOutput.code.length).toBeGreaterThan(0);
+
+      // Subsequent part/repeat reads reuse in-memory slices without re-reading disk.
+      const repeatOutput = getClientChunk.output.parse(await handler!(parsedInput));
+      expect(repeatOutput.code).toBe(parsedOutput.code);
     }
+
+    for (const [filePath, count] of readCounts.entries()) {
+      expect(count, `chunk file ${filePath} was read more than once`).toBe(1);
+    }
+
+    // Simulated CJS cache eval: skips local anchors, skips stale hash-mismatched dir, and resolves via context.paseo.config.get().
+    let fallbackHandler: ((input: unknown, context?: unknown) => Promise<unknown>) | undefined;
+    const staleDir = join(root, "__stale-generated__");
+    const realFile = join(root, "server", "generated", "quick-chunk.txt");
+    const realCode = await readFile(realFile, "utf8");
+    const fallbackReads: string[] = [];
+    registerClientChunks(
+      {
+        handle: ((_rpc: unknown, fn: (input: unknown, context?: unknown) => Promise<unknown>) => {
+          fallbackHandler = fn;
+        }) as never,
+      },
+      {
+        generatedDirs: [staleDir],
+        disableLocalDefaults: true,
+        readFileText: async filePath => {
+          fallbackReads.push(filePath);
+          if (filePath.startsWith(staleDir)) return "/* stale chunk with wrong hash */";
+          if (filePath === realFile) return realCode;
+          throw Object.assign(new Error("ENOENT"), { code: "ENOENT" });
+        },
+      },
+    );
+    const quickInput = getClientChunk.input.parse({ name: QUICK_CHUNK.name, hash: QUICK_CHUNK.hash, part: 0 });
+    const resolvedFromPaseo = getClientChunk.output.parse(await fallbackHandler!(quickInput, {
+      paseo: {
+        config: {
+          get: async () => ({ config: { plugins: { "paseo-project-notes": { path: root } } } }),
+        },
+      },
+    }));
+    expect(resolvedFromPaseo.hash).toBe(QUICK_CHUNK.hash);
+    expect(resolvedFromPaseo.code).toBe(realCode);
+    expect(fallbackReads).toContain(realFile);
   });
 
   it("lazily fetches, deduplicates, caches, and injects iframe runtimes while failing silently on unsupported RPCs", async () => {
@@ -829,7 +899,7 @@ describe("client chunks", () => {
     }
 
     // 2. Verify design-desktop (+ lazy canvas) and design-mobile bundle 100% of their canvas locale keys,
-    //    and every shared/locales key they reference is covered by all design host chunks (ui, cockpit, dialogs).
+    //    and every shared/locales key they reference is covered by all design host chunks (ui, dialogs).
     for (const [chunkName, sourceInputs] of [
       ["design-desktop", [...new Set([...desktopInputs, ...canvasInputs])]],
       ["design-mobile", mobileInputs],
@@ -852,7 +922,7 @@ describe("client chunks", () => {
 
       const sharedUsage = await collectChunkLocaleUsage(root, sourceInputs, knownSharedSections) as { usedIds: Set<string> };
       const missingInherited: string[] = [];
-      for (const hostName of ["ui", "cockpit", "dialogs"] as const) {
+      for (const hostName of ["ui", "dialogs"] as const) {
         const hostCat = hostChunkCatalogs.get(hostName)!;
         for (const id of sharedUsage.usedIds) {
           checkSharedIdWithPlurals(`${hostName}->${chunkName}`, hostCat.en, hostCat["zh-CN"], id, missingInherited);

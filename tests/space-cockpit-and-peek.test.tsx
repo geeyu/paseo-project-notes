@@ -6,6 +6,7 @@ import type { PluginRpcContract, PluginTheme } from "@getpaseo/plugin";
 import type { PluginClientContext, PluginTimelineItemProps } from "@getpaseo/plugin/client";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
+import { t } from "../shared/text";
 import type { BoardItem } from "../shared/board";
 import {
   PROJECT_ACTION_TIMELINE_KIND,
@@ -160,7 +161,7 @@ vi.mock("@getpaseo/plugin/client", () => ({
 
 const { SpaceCockpitPanel } = await import("../client/space-cockpit");
 const { DesignDialog, DesignPopover, TaskDialog } = await import("../client/design-popover");
-const { TaskInlineEditor } = await import("../client/task-create-sheet");
+const { TaskCreateSheet, TaskInlineEditor } = await import("../client/task-create-sheet");
 const { ProjectTreeSidebarView } = await import("../client/sidebar-view");
 const { EmbeddedNativeModalHost } = await import("../client/platform/overlay-portal");
 const { ReparentPicker } = await import("../client/primitives/reparent-picker");
@@ -1993,5 +1994,248 @@ describe("Slice B real-time invalidation, cockpit design freshness, popover rena
     expect(cockpitWrite?.input).toMatchObject({
       operation: { type: "update", id: ID_ROOT, fields: { status: "done" } },
     });
+  });
+
+  it("UX #4: TaskCreateSheet spinoff persists sourceDesignRefs by merging taskIds without overwriting existing links and warns on partial failure", async () => {
+    const SPINOFF_ID_OK = "00000000-0000-4000-8000-000000000101";
+    const SPINOFF_ID_PARTIAL = "00000000-0000-4000-8000-000000000102";
+    const poolsForSheet = POOLS.map((pool, order) => ({ ...pool, order }));
+
+    // 1) Happy path: deduplicates sourceDesignRefs, preserves existing taskIds + noteId, and links both designs.
+    let nextCreatedId = SPINOFF_ID_OK;
+    let failBetaUpdate = false;
+    harness.rpcCalls.length = 0;
+    harness.rpcHandler = async (contract, input) => {
+      if (contract.name === "project-notes.launch-options") return { projects: [], project: null, providers: [], agents: [] };
+      if (contract.name === "project-notes.write") {
+        const req = input as { projectId: string };
+        return { board: { projectId: req.projectId, revision: 20, items: [] }, itemId: nextCreatedId, replayed: false };
+      }
+      if (contract.name === "project-notes.design-library.list") {
+        return {
+          designs: [
+            {
+              key: "dsn-1",
+              slug: "alpha",
+              title: "Alpha 架构稿",
+              commit: "111",
+              createdAt: "2026-12-25T10:00:00.000Z",
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              noteId: ID_ROOT,
+              taskIds: [ID_ROOT, ID_SIBLING],
+            },
+            {
+              key: "dsn-2",
+              slug: "beta",
+              title: "Beta 交互稿",
+              commit: "222",
+              createdAt: "2026-12-25T10:00:00.000Z",
+              archived: false,
+              artboards: [],
+              artboardRefs: [],
+              noteId: ID_CHILD,
+            },
+          ],
+        };
+      }
+      if (contract.name === "project-notes.design-library.update-meta") {
+        const req = input as { key: string; slug: string; taskIds?: string[] };
+        if (failBetaUpdate && req.slug === "beta") throw new Error("meta write failed");
+        return { key: req.key, slug: req.slug, taskIds: req.taskIds ?? [] };
+      }
+      throw new Error(`unexpected RPC: ${contract.name}`);
+    };
+
+    const onCreatedOk = vi.fn();
+    const onCloseOk = vi.fn();
+    const okTree = track(mountWithQuery(createElement(TaskCreateSheet, {
+      open: true,
+      onClose: onCloseOk,
+      theme,
+      hostId: "host-spinoff-ok",
+      compact: false,
+      pools: poolsForSheet,
+      repos: [{ id: "repo-1", name: "paseo-project-notes" }],
+      mode: "spinoff",
+      initialDraft: {
+        title: "摘出的独立任务",
+        body: "人工正文",
+        poolId: "pool-core",
+        repoId: "repo-1",
+        parentId: ID_ROOT,
+        parentTitle: "顶层需求：重构工作区闭环",
+        sourceDesignRefs: ["dsn-1/alpha", "dsn-1/alpha", "design:dsn-2/beta"],
+      },
+      onCreated: onCreatedOk,
+    })));
+    await flush();
+
+    await pressByLabel(okTree.root, "创建");
+    await flush(10);
+
+    const listCalls = harness.rpcCalls.filter(call => call.name === "project-notes.design-library.list");
+    expect(listCalls).toHaveLength(1);
+    expect(listCalls[0]!.input).toEqual({});
+
+    const metaCalls = harness.rpcCalls.filter(call => call.name === "project-notes.design-library.update-meta");
+    expect(metaCalls).toHaveLength(2);
+    expect(metaCalls[0]!.input).toEqual({
+      key: "dsn-1",
+      slug: "alpha",
+      taskIds: [ID_ROOT, ID_SIBLING, SPINOFF_ID_OK],
+    });
+    expect(metaCalls[1]!.input).toEqual({
+      key: "dsn-2",
+      slug: "beta",
+      taskIds: [ID_CHILD, SPINOFF_ID_OK],
+    });
+    expect(onCreatedOk).toHaveBeenCalledWith({ itemId: SPINOFF_ID_OK, projectId: "__inbox__" });
+    expect(onCloseOk).toHaveBeenCalledTimes(1);
+    expect(harness.toastShow).toHaveBeenCalledWith("已摘出为独立任务", { variant: "success" });
+
+    // 2) Partial failure: task creation still completes and surfaces warning toast without throwing.
+    harness.rpcCalls.length = 0;
+    harness.toastShow.mockReset();
+    nextCreatedId = SPINOFF_ID_PARTIAL;
+    failBetaUpdate = true;
+    const onCreatedPartial = vi.fn();
+    const onClosePartial = vi.fn();
+    const partialTree = track(mountWithQuery(createElement(TaskCreateSheet, {
+      open: true,
+      onClose: onClosePartial,
+      theme,
+      hostId: "host-spinoff-partial",
+      compact: false,
+      pools: poolsForSheet,
+      repos: [{ id: "repo-1", name: "paseo-project-notes" }],
+      mode: "spinoff",
+      initialDraft: {
+        title: "部分同步失败的摘出任务",
+        body: "人工正文",
+        poolId: "pool-core",
+        repoId: "repo-1",
+        sourceDesignRefs: ["dsn-1/alpha", "dsn-2/beta"],
+      },
+      onCreated: onCreatedPartial,
+    })));
+    await flush();
+
+    await pressByLabel(partialTree.root, "创建");
+    await flush(10);
+
+    expect(onCreatedPartial).toHaveBeenCalledWith({ itemId: SPINOFF_ID_PARTIAL, projectId: "__inbox__" });
+    expect(onClosePartial).toHaveBeenCalledTimes(1);
+    expect(harness.toastShow).toHaveBeenCalledWith(t("cockpit.spinoffDesignLinkPartialFail"), { variant: "warning" });
+  });
+
+  it("UX #6: TaskDialog loads summary allItems in edit mode to enable parent picker, avoids duplicate subtask reparent button, and supports subtask promote/demote", async () => {
+    const allBoardItems = toBoardItems(makeSampleTasks());
+    const rootItem = allBoardItems.find(item => item.id === ID_ROOT)!;
+    const childItem = allBoardItems.find(item => item.id === ID_CHILD)!;
+    const siblingItem = allBoardItems.find(item => item.id === ID_SIBLING)!;
+    const subA: BoardItem = {
+      ...childItem,
+      id: "00000000-0000-4000-8000-000000000201",
+      parentId: ID_CHILD,
+      title: "子步骤 A",
+      status: "doing",
+      revision: 1,
+    };
+    const subB: BoardItem = {
+      ...childItem,
+      id: "00000000-0000-4000-8000-000000000202",
+      parentId: ID_CHILD,
+      title: "子步骤 B",
+      status: "todo",
+      revision: 2,
+    };
+
+    const calls: Array<{ name: string; input: unknown }> = [];
+    const rpc = vi.fn(async (contract: PluginRpcContract, input: unknown) => {
+      calls.push({ name: contract.name, input });
+      if (contract.name === "project-notes.task-context") {
+        return {
+          task: childItem,
+          ancestors: [rootItem],
+          descendants: [subA, subB],
+          linkedSpaces: [],
+          linkedDesigns: [],
+          summaries: [],
+        };
+      }
+      if (contract.name === "project-notes.taxonomy.read") return { revision: 1, filters: [], pools: POOLS };
+      if (contract.name === "project-notes.projects") return { projects: [{ id: "repo-1", name: "paseo-project-notes", path: "/repo", retired: false }] };
+      if (contract.name === "project-notes.dashboard") {
+        return {
+          unchanged: false,
+          projects: [],
+          boards: [{ projectId: "__inbox__", revision: 5, items: [rootItem, childItem, siblingItem, subA, subB] }],
+        };
+      }
+      if (contract.name === "project-notes.write") {
+        const req = input as { projectId: string; operation: { id: string; fields: Partial<BoardItem> } };
+        const base = [rootItem, childItem, siblingItem, subA, subB].find(e => e.id === req.operation.id) ?? childItem;
+        const updated = { ...base, ...req.operation.fields, revision: base.revision + 1 };
+        return { board: { projectId: req.projectId, revision: 6, items: [updated] }, item: updated, itemId: req.operation.id, replayed: false };
+      }
+      return {};
+    });
+
+    const dialogTree = track(mountWithQuery(createElement(TaskDialog, {
+      theme,
+      host: { id: "host-dialog-ux6", label: "Paseo" },
+      layout: { compact: false, platform: "web" },
+      itemId: ID_CHILD,
+      rpc: rpc as never,
+    })));
+    await flush(8);
+
+    // Subtask in TaskDialog renders exactly ONE reparent trigger (top bar) and zero duplicate breadcrumb reparent button.
+    expect(dialogTree.root.findAll(node => String(node.type) === "Pressable" && node.props.testID === "task-dialog-set-parent")).toHaveLength(1);
+    expect(dialogTree.root.findAll(node => String(node.type) === "Pressable" && node.props.testID === "detail-breadcrumb-reparent")).toHaveLength(0);
+
+    // Subtask rows support Demote (subB under subA) and Promote (subA up under rootItem).
+    await pressByLabel(dialogTree.root, "降级为子任务");
+    await flush(6);
+    expect(calls.some(call =>
+      call.name === "project-notes.write"
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.id === subB.id
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.fields.parentId === subA.id,
+    )).toBe(true);
+
+    await pressByLabel(dialogTree.root, "升级一层", 0);
+    await flush(6);
+    expect(calls.some(call =>
+      call.name === "project-notes.write"
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.id === subA.id
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.fields.parentId === ID_ROOT,
+    )).toBe(true);
+
+    // Enter edit mode -> loads summary dashboard (includeTrash: false) so EditorForm's parent picker is enabled and interactive.
+    await pressByTestId(dialogTree.root, "task-dialog-edit");
+    await flush(8);
+
+    expect(calls.some(call =>
+      call.name === "project-notes.dashboard"
+      && JSON.stringify(call.input) === JSON.stringify({ projection: "summary", includeTrash: false }),
+    )).toBe(true);
+
+    const parentTrigger = dialogTree.root.findByProps({ testID: "editor-parent-picker-trigger" });
+    expect(parentTrigger.props.disabled).toBe(false);
+
+    await act(async () => { parentTrigger.props.onPress(); });
+    await flush(4);
+    await pressByLabel(dialogTree.root, siblingItem.title);
+    await flush(4);
+    await pressByTestId(dialogTree.root, "task-dialog-edit-save");
+    await flush(8);
+
+    expect(calls.some(call =>
+      call.name === "project-notes.write"
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.id === ID_CHILD
+      && (call.input as { operation: { id: string; fields: { parentId?: string | null } } }).operation.fields.parentId === ID_SIBLING,
+    )).toBe(true);
   });
 });

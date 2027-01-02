@@ -26,7 +26,7 @@ import {
 } from "./design-popover-bus";
 import type { DesignDialogProps, TaskDialogProps } from "./design-popover";
 import { useI18n } from "./i18n-client";
-import { space } from "./tokens";
+import { hairline, radius, space } from "./tokens";
 import { EmbeddedNativeModalHost } from "./platform/overlay-portal";
 import { resolveHostId } from "./primitives/host-bridge";
 import {
@@ -383,6 +383,8 @@ function ChatNoteFooterInner({
     [hostId, activeNoteId],
   );
 
+  const lastResolvedDesignRef = useRef<{ workspaceId: string; status: DesignStatus | null } | null>(null);
+
   // Fallback design-status query ONLY when the first hop did not already supply inline design status for `activeNoteId`.
   const fallbackDesignQuery = useQuery<DesignStatus | null>({
     queryKey: designQueryKey,
@@ -392,6 +394,13 @@ function ChatNoteFooterInner({
     refetchOnMount: "always",
     refetchOnWindowFocus: false,
     refetchOnReconnect: false,
+    placeholderData: previousData => (
+      previousData !== undefined
+        ? previousData
+        : (workspaceId && lastResolvedDesignRef.current?.workspaceId === workspaceId
+            ? lastResolvedDesignRef.current.status
+            : undefined)
+    ),
     queryFn: async () => {
       try {
         const result = await client.rpc(designStatusRpc, { itemIds: [activeNoteId!] });
@@ -603,7 +612,7 @@ function ChatNoteFooterInner({
           kind: "task",
           title,
           body: "",
-          status: "doing",
+          status: "todo",
           workType: "requirement",
           priority: "normal",
           pinned: false,
@@ -626,23 +635,25 @@ function ChatNoteFooterInner({
           projectId: targetProjectId,
           itemId: created.itemId,
           title,
-          status: "doing",
+          status: "todo",
           workType: "requirement",
         };
     await queryClient.cancelQueries({ queryKey: footerQueryKey, exact: true });
     queryClient.setQueryData<FooterQueryData>(footerQueryKey, current => {
       const base = current ?? EMPTY_FOOTER_DATA;
-      const nextNotes = [createdNote, ...base.notes.filter(n => n.itemId !== createdNote.itemId)];
+      const existing = base.notes.filter(n => n.itemId !== createdNote.itemId);
+      const hasParent = existing.some(n => n.itemId === parent.itemId);
+      const nextNotes = hasParent ? [...existing, createdNote] : [parent, ...existing, createdNote];
       return {
         ...base,
-        note: createdNote,
+        note: base.note ?? parent,
         notes: nextNotes,
         activePoolId: created.item?.poolId ?? resolvedPoolId,
-        inlineDesign: UNRESOLVED_INLINE_DESIGN,
       };
     });
+    // Keep active focus pinned to the parent task so consecutive splits stay siblings under the same parent.
     if (footerKeyRef.current === footerQueryKey) {
-      setSelectedNoteId(createdNote.itemId);
+      setSelectedNoteId(parent.itemId);
     }
     void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, parent.itemId) });
   }, [agentId, client, footerData.activePoolId, footerQueryKey, hostId, queryClient, workspaceId]);
@@ -692,6 +703,30 @@ function ChatNoteFooterInner({
       hasStandaloneSpace: !spaceMatched || safeSpaceCount > taskCount,
     };
   }, [inlineCoversActiveNote, designStatus, spaceDesign, spaceDesignCount]);
+
+  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (fallbackMerged?.status ?? null);
+  const effectiveDesignCount = inlineCoversActiveNote ? inlineDesign.count : (fallbackMerged?.count ?? 0);
+
+  useEffect(() => {
+    if (!workspaceId) {
+      lastResolvedDesignRef.current = null;
+      return;
+    }
+    if (inlineCoversActiveNote) {
+      lastResolvedDesignRef.current = { workspaceId, status: inlineDesign.status };
+      return;
+    }
+    if (!fallbackDesignQuery.isPending && !fallbackDesignQuery.isPlaceholderData) {
+      lastResolvedDesignRef.current = { workspaceId, status: fallbackDesignQuery.data ?? null };
+    }
+  }, [
+    workspaceId,
+    inlineCoversActiveNote,
+    inlineDesign.status,
+    fallbackDesignQuery.isPending,
+    fallbackDesignQuery.isPlaceholderData,
+    fallbackDesignQuery.data,
+  ]);
 
   const compact = layout.compact === true;
   if (!workspaceId) return null;
@@ -762,7 +797,8 @@ function ChatNoteFooterInner({
     </>
   ) : null;
 
-  const bindOpen = !activeNote && picker && Boolean(BindPickerComponent);
+  const isInitialFooterLoading = footerQuery.isPending && footerQuery.data === undefined;
+  const bindOpen = !isInitialFooterLoading && !activeNote && picker && Boolean(BindPickerComponent);
   const dialogActive = Boolean(
     dialog && (
       ((dialog.kind === "design" || dialog.kind === "latest-design") && Boolean(DesignDialogComponent))
@@ -775,13 +811,34 @@ function ChatNoteFooterInner({
     if (dialog) closeDesignDialog();
   };
 
-  const effectiveDesign = inlineCoversActiveNote ? inlineDesign.status : (fallbackMerged?.status ?? null);
-  const effectiveDesignCount = inlineCoversActiveNote ? inlineDesign.count : (fallbackMerged?.count ?? 0);
   const designPill = formatDesignPill(effectiveDesign, effectiveDesignCount);
 
   return (
     <>
-      {!activeNote ? (
+      {isInitialFooterLoading ? (
+        <View
+          testID="chat-footer-loading"
+          accessibilityRole="progressbar"
+          style={{ paddingHorizontal: space.md, paddingBottom: space.xs }}
+        >
+          <View
+            style={{
+              flexDirection: "row",
+              alignItems: "center",
+              gap: space.sm,
+              minHeight: 36,
+              paddingHorizontal: space.sm,
+              borderRadius: radius.md,
+              borderWidth: hairline,
+              borderColor: theme.colors.border,
+              backgroundColor: theme.colors.surface1,
+            }}
+          >
+            <View style={{ width: 7, height: 7, borderRadius: radius.full, backgroundColor: theme.colors.surface2 }} />
+            <View style={{ width: compact ? 120 : 180, height: 11, borderRadius: radius.sm, backgroundColor: theme.colors.surface2 }} />
+          </View>
+        </View>
+      ) : !activeNote ? (
         <UnboundFooterBar
           theme={theme}
           compact={compact}
@@ -795,16 +852,11 @@ function ChatNoteFooterInner({
             theme={theme}
             compact={compact}
             activeNote={activeNote}
-            extraNotesCount={Math.max(0, notes.length - 1)}
+            notes={notes}
             designPill={designPill}
             onOpenTask={target => openTaskDialog(target.itemId, agentId)}
             onQuickCreateSubtask={handleQuickCreateSubtask}
-            onCycleNextNote={() => {
-              if (notes.length < 2) return;
-              const idx = notes.findIndex(n => n.itemId === activeNote.itemId);
-              const next = notes[(idx + 1) % notes.length];
-              if (next) setSelectedNoteId(next.itemId);
-            }}
+            onSelectNote={targetId => setSelectedNoteId(targetId)}
             onOpenDesign={() => {
               if (inlineCoversActiveNote) {
                 if (inlineDesign.targetMode === "design" && inlineDesign.status) {

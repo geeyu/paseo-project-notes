@@ -247,6 +247,51 @@ describe("DesignGallery", () => {
     expect(approvedText).toContain("老数据施工稿");
     await act(async () => renderer.unmount());
   });
+
+  it("renders a visible high-contrast zero-shift focus ring for focusedDesignKey across kanban and list views", async () => {
+    const designs = [
+      design({ key: "note-1", slug: "alpha", title: "设计甲", lifecycleState: "drafting" }),
+      design({ key: "note-2", slug: "beta", title: "设计乙", lifecycleState: "in_review" }),
+    ];
+    const lightTheme = {
+      colors: {
+        surface0: "#ffffff",
+        surface1: "#f5f5f5",
+        surface2: "#eeeeee",
+        border: "#d4d4d8",
+        foreground: "#111827",
+        foregroundMuted: "#6b7280",
+        accent: "#2563eb",
+        accentForeground: "#ffffff",
+      },
+    } as never;
+
+    const boardRenderer = await render(createElement(DesignGallery, {
+      theme: lightTheme, designs, poolFilterId: null, needle: "", searchText: "", width: 1200, layout: "board",
+      focusedDesignKey: "design:note-1/alpha", poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined,
+    }));
+    const focusRing = boardRenderer.root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-1-alpha");
+    expect(focusRing).toHaveLength(1);
+    const ringStyles = Array.isArray(focusRing[0]!.props.style) ? Object.assign({}, ...focusRing[0]!.props.style) : focusRing[0]!.props.style;
+    expect(ringStyles).toMatchObject({ position: "absolute", borderWidth: 2, borderColor: "#2563eb", pointerEvents: "none" });
+    expect(boardRenderer.root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-2-beta")).toHaveLength(0);
+    const focusedCard = boardRenderer.root.find(node => is(node, "Pressable") && node.props.testID === "design-card-note-1-alpha");
+    const unfocusedCard = boardRenderer.root.find(node => is(node, "Pressable") && node.props.testID === "design-card-note-2-beta");
+    expect(focusedCard.props.accessibilityState).toMatchObject({ selected: true });
+    expect(unfocusedCard.props.accessibilityState).toMatchObject({ selected: false });
+    await act(async () => boardRenderer.unmount());
+
+    // Also highlights cleanly on dark theme in list mode.
+    const listRenderer = await render(createElement(DesignGallery, {
+      theme, designs, poolFilterId: null, needle: "", searchText: "", width: 390, layout: "list",
+      focusedDesignKey: "design:note-2/beta", poolNameOf,
+      onOpen: () => undefined, onMore: () => undefined, onShare: () => undefined, onCreate: () => undefined, onClearFilters: () => undefined,
+    }));
+    expect(listRenderer.root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-2-beta")).toHaveLength(1);
+    expect(listRenderer.root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-1-alpha")).toHaveLength(0);
+    await act(async () => listRenderer.unmount());
+  });
 });
 
 describe("DesignGallery archived and reports", () => {
@@ -399,6 +444,17 @@ describe("DesignCardMenu", () => {
       onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
     }));
     await press(renderer, "关联任务");
+    // Task list lives in a height-capped ScrollView while Cancel/Save stay sticky outside it with a top divider.
+    const taskScroll = renderer.root.find(node => is(node, "ScrollView") && node.props.testID === "design-card-task-list");
+    expect(taskScroll.props.keyboardShouldPersistTaps).toBe("handled");
+    expect(taskScroll.props.style).toMatchObject({ maxHeight: 340 });
+    const footer = renderer.root.find(node => is(node, "View") && node.props.testID === "design-card-task-footer");
+    expect(footer.props.style).toMatchObject({ borderTopWidth: 1 });
+    let cursor: ReactTestInstance | null = footer;
+    while (cursor) {
+      expect(cursor).not.toBe(taskScroll);
+      cursor = cursor.parent;
+    }
     // Item #35 is visible without being truncated at 30.
     expect(labels(renderer)).toContain("任务条目 35");
     await press(renderer, "任务条目 35");
@@ -412,6 +468,18 @@ describe("DesignCardMenu", () => {
     });
     expect(onClose).toHaveBeenCalledTimes(1);
     await act(async () => renderer.unmount());
+
+    // On 390px compact mobile viewports, task list caps at 300px so sticky footer stays visible in one screen.
+    host.width = 390;
+    const compactMenu = await render(createElement(DesignCardMenu, {
+      theme, design: design({ taskIds: ["task-1"], noteId: "task-1" }), pools: [], tasks: manyTasks as never, poolNameOf,
+      onClose, onOpenCanvas: () => undefined, onExport: () => undefined,
+    }));
+    await press(compactMenu, "关联任务");
+    const compactScroll = compactMenu.root.find(node => is(node, "ScrollView") && node.props.testID === "design-card-task-list");
+    expect(compactScroll.props.style).toMatchObject({ maxHeight: 300 });
+    expect(compactMenu.root.findAll(node => is(node, "View") && node.props.testID === "design-card-task-footer")).toHaveLength(1);
+    await act(async () => compactMenu.unmount());
   });
 });
 
@@ -539,6 +607,87 @@ describe("NewDesignDialog", () => {
     expect(onClose).toHaveBeenCalledTimes(1);
     expect(onCreatedDesign).toHaveBeenCalledWith(createdPayload);
     await act(async () => renderer.unmount());
+  });
+
+  it("wraps NewDesignDialog in iOS KeyboardAvoidingView (behavior=padding) with keyboardShouldPersistTaps=handled on 390px phones", async () => {
+    host.os = "ios";
+    host.width = 390;
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
+    const renderer = await render(createElement(NewDesignDialog, {
+      theme, open: true, compact: true, defaultPoolId: null, pools: [], tasks: [], onClose: vi.fn(),
+    }));
+    const kavs = renderer.root.findAll(node => is(node, "KeyboardAvoidingView"));
+    expect(kavs).toHaveLength(1);
+    expect(kavs[0]!.props.behavior).toBe("padding");
+    const scrolls = kavs[0]!.findAll(node => is(node, "ScrollView"));
+    expect(scrolls.length).toBeGreaterThan(0);
+    expect(scrolls[0]!.props.keyboardShouldPersistTaps).toBe("handled");
+    // Sticky submit button stays inside KAV so it lifts above the iOS keyboard.
+    expect(kavs[0]!.findAll(node => is(node, "Pressable") && node.props.accessibilityLabel === "立即创建并打开")).toHaveLength(1);
+    await act(async () => renderer.unmount());
+  });
+
+  it("shares project, linked task selection, and title/brief draft when switching between manual and AI modes", async () => {
+    host.handlers.set("project-notes.launch-options", async () => ({ projects: [], project: null, providers: [], agents: [] }));
+    host.handlers.set("project-notes.design-library.start-design", async () => ({ agentId: "agent-sync", workspaceId: "wks-sync" }));
+    host.handlers.set("project-notes.design-library.create-blank", async () => ({
+      key: "dsn-sync", slug: "sync-draft", title: "审批流弹窗改版", directory: "/tmp/design/dsn-sync/sync-draft",
+      poolId: "prj_checkout", taskIds: ["task-1"], versionId: "v1",
+    }));
+    const pools = [
+      { id: "prj_web", name: "Web 应用", repoIds: ["prj_web"], color: "blue", order: 0, createdAt: "" },
+      { id: "prj_checkout", name: "管理平台", repoIds: ["prj_checkout"], color: "violet", order: 1, createdAt: "" },
+    ];
+    const tasks = [
+      { id: "task-1", projectId: "prj_web", kind: "task", title: "核心接口重构", body: "", status: "doing", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_web", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "2026-12-19", deletedAt: null },
+      { id: "task-2", projectId: "prj_checkout", kind: "task", title: "权限矩阵梳理", body: "", status: "todo", priority: "normal", pinned: false, tags: [], due: null, source: null, parentId: null, poolId: "prj_checkout", repoId: null, workType: "requirement", completedAt: null, revision: 1, createdAt: "", updatedAt: "2026-12-18", deletedAt: null },
+    ];
+
+    // 1. Manual -> AI carries poolId, first selected manual task -> noteId, and manualTitle -> empty brief.
+    const manualToAi = await render(createElement(NewDesignDialog, {
+      theme, open: true, defaultPoolId: "prj_web", pools: pools as never, tasks: tasks as never, onClose: vi.fn(),
+    }));
+    await press(manualToAi, "管理平台");
+    const manualTitleInput = manualToAi.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "设计稿标题");
+    await act(async () => { manualTitleInput.props.onChangeText("订单导出交互设计"); });
+    await press(manualToAi, "选择关联任务");
+    await press(manualToAi, "权限矩阵梳理");
+    await press(manualToAi, "核心接口重构");
+    await press(manualToAi, "AI 辅助起稿");
+
+    const aiBriefInput = manualToAi.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？");
+    expect(aiBriefInput.props.defaultValue).toBe("订单导出交互设计");
+    const poolChipInAi = manualToAi.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "管理平台");
+    expect(poolChipInAi.props.accessibilityState).toMatchObject({ selected: true });
+    await press(manualToAi, "让 Agent 开始设计");
+    expect(host.calls.find(call => call.name === "project-notes.design-library.start-design")?.input).toMatchObject({
+      brief: "订单导出交互设计",
+      poolId: "prj_checkout",
+      noteId: "task-2",
+    });
+    await act(async () => manualToAi.unmount());
+
+    // 2. AI -> Manual carries poolId, merges noteId into manualTaskIds, and carries short single-line brief -> empty manualTitle.
+    host.calls.length = 0;
+    const aiToManual = await render(createElement(NewDesignDialog, {
+      theme, open: true, initialMode: "ai", defaultPoolId: "prj_web", pools: pools as never, tasks: tasks as never, onClose: vi.fn(),
+    }));
+    await press(aiToManual, "管理平台");
+    const briefInput = aiToManual.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "你想让 Agent 设计什么？");
+    await act(async () => { briefInput.props.onChangeText("审批流弹窗改版"); });
+    await press(aiToManual, "选择关联任务");
+    await press(aiToManual, "核心接口重构");
+    await press(aiToManual, "手动创建空白画板");
+
+    const carriedTitleInput = aiToManual.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "设计稿标题");
+    expect(carriedTitleInput.props.defaultValue).toBe("审批流弹窗改版");
+    await press(aiToManual, "立即创建并打开");
+    expect(host.calls.find(call => call.name === "project-notes.design-library.create-blank")?.input).toMatchObject({
+      title: "审批流弹窗改版",
+      poolId: "prj_checkout",
+      taskIds: ["task-1"],
+    });
+    await act(async () => aiToManual.unmount());
   });
 });
 

@@ -17,6 +17,7 @@ import type { CallRpc } from "./canvas/types";
 import { IconButton, hairline, space, toneColor } from "./kit";
 import { getWebViewportSize, isWeb } from "./platform/capabilities";
 import { createRpcDispatcher } from "./primitives/host-bridge";
+import { getRuntimeSlots, registerRuntimeCleanup } from "./runtime-slots";
 
 addDefaults({ kitLazy });
 
@@ -94,19 +95,54 @@ interface DesignCanvasSlotsRegistry {
   generation: number;
   slots: Record<DesignChunkVariant, DesignChunkSlot>;
   prefetch?: (compact: boolean | undefined, callRpc: CallRpc) => void;
+  cleanupRegisteredFor?: object | null;
+  unregisterCleanup?: (() => void) | null;
 }
 
 // Shared globally across resident stub, ui-chunk, and dialogs-chunk so opening a design from
 // ChatFooter and then from NotesSurface (or vice versa) never re-evaluates the 260-390 KB chunk twice.
 const SLOTS_KEY = "__paseoDesignCanvasSlotsV1";
 const SLOTS_VERSION = 1;
+const DESIGN_CANVAS_CLEANUP_SCOPE = "design-canvas-view:slots";
 
-function getSlotsRegistry(): DesignCanvasSlotsRegistry {
+function peekSlotsRegistry(): DesignCanvasSlotsRegistry | null {
   const host = globalThis as unknown as Record<string, DesignCanvasSlotsRegistry | undefined>;
   const existing = host[SLOTS_KEY];
   if (existing && existing.version === SLOTS_VERSION && existing.slots?.desktop && existing.slots?.mobile) {
     return existing;
   }
+  return null;
+}
+
+function clearDesignCanvasViewSlots(registry: DesignCanvasSlotsRegistry): void {
+  registry.generation += 1;
+  for (const variant of ["desktop", "mobile"] as const) {
+    const slot = registry.slots[variant];
+    if (slot.textHash) deleteCachedChunkText(slot.textHash);
+    slot.loaded = null;
+    slot.pending = null;
+    slot.textHash = null;
+  }
+}
+
+function ensureSlotsCleanupRegistered(registry: DesignCanvasSlotsRegistry): void {
+  const container = getRuntimeSlots();
+  if (registry.cleanupRegisteredFor === container) return;
+  registry.cleanupRegisteredFor = container;
+  registry.unregisterCleanup = registerRuntimeCleanup(DESIGN_CANVAS_CLEANUP_SCOPE, () => {
+    registry.cleanupRegisteredFor = null;
+    registry.unregisterCleanup = null;
+    clearDesignCanvasViewSlots(registry);
+  });
+}
+
+function getSlotsRegistry(): DesignCanvasSlotsRegistry {
+  const existing = peekSlotsRegistry();
+  if (existing) {
+    ensureSlotsCleanupRegistered(existing);
+    return existing;
+  }
+  const host = globalThis as unknown as Record<string, DesignCanvasSlotsRegistry | undefined>;
   const created: DesignCanvasSlotsRegistry = {
     version: SLOTS_VERSION,
     generation: 0,
@@ -116,6 +152,7 @@ function getSlotsRegistry(): DesignCanvasSlotsRegistry {
     },
   };
   host[SLOTS_KEY] = created;
+  ensureSlotsCleanupRegistered(created);
   return created;
 }
 
@@ -127,15 +164,13 @@ function getLoadedView(variant: DesignChunkVariant): DesignViewComponent | null 
 
 /** Clears cached desktop/mobile design-view chunk components and pending promises (called on plugin unload). */
 export function disposeDesignCanvasViewSlots(): void {
-  const registry = getSlotsRegistry();
-  registry.generation += 1;
-  for (const variant of ["desktop", "mobile"] as const) {
-    const slot = registry.slots[variant];
-    if (slot.textHash) deleteCachedChunkText(slot.textHash);
-    slot.loaded = null;
-    slot.pending = null;
-    slot.textHash = null;
-  }
+  const registry = peekSlotsRegistry();
+  if (!registry) return;
+  const unregister = registry.unregisterCleanup;
+  registry.cleanupRegisteredFor = null;
+  registry.unregisterCleanup = null;
+  unregister?.();
+  clearDesignCanvasViewSlots(registry);
 }
 
 function mismatch(manifest: ClientChunkManifest): Error {

@@ -134,6 +134,8 @@
     "subtaskCreatedNotice": "Subtask created: {{title}}",
     "subtaskCreatedRoot": "Task created and linked: {{title}}",
     "subtaskCreateFailed": "Could not create task: {{error}}",
+    "subtaskParentHint": "Parent: {{title}}",
+    "subtaskSwitchHint": "Switch task",
     "summaryUnavailable": "Summarize unavailable: {{error}}"
   },
   "ui": {
@@ -428,7 +430,8 @@
     "cancelEdit": "Cancel",
     "globalBadge": "Global prompt",
     "quickToggleOn": "One-tap on",
-    "quickToggleOff": "Add to one-tap"
+    "quickToggleOff": "Add to one-tap",
+    "allTags": "All tags"
   },
   "deferred": {
     "heldState": "is waiting for your confirmation",
@@ -481,7 +484,7 @@
     "emptyTitle": "No one-tap prompts yet",
     "emptyMessage": "Open the Prompt Library and click “Add to one-tap” on any prompt.",
     "edit": "Edit",
-    "delete": "Move to trash",
+    "delete": "Remove from one-tap",
     "editUnavailable": "This prompt cannot be edited right now.",
     "deleteTitle": "Delete “{{title}}”"
   },
@@ -1360,6 +1363,7 @@
     "spaceCountsMeta": "{{tasks}} tasks · {{designs}} designs",
     "spinoffContextBanner": "Inherits parent link, task description, and linked designs without binding the previous session.",
     "spinoffCreated": "Spun off as an independent task",
+    "spinoffDesignLinkPartialFail": "Task created, but some linked designs failed to sync",
     "spinoffSheetTitle": "Spin off task",
     "spinoffToSpace": "Spin off to session",
     "statusCycleHint": "Cycle status: {{status}}",

@@ -4,7 +4,7 @@ import { usePaseo, useRpc, type PluginButtonContentProps, type PluginScreenProps
 import { Icon, ScrollView, copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, View, useWindowDimensions } from "react-native";
+import { ActivityIndicator, Platform, Pressable, StyleSheet, Text, View, useWindowDimensions } from "react-native";
 import { INBOX_PROJECT_ID } from "../shared/board";
 import { composerCapabilitiesRpc, composerSearchRpc, interpolateTemplate, noteContext, templateVariables, type ComposerNote } from "../shared/composer";
 import { isOnItsWay, onItsWay, SEND_NOUN_LIMIT, type DeferredView } from "../shared/deferred-rpc";
@@ -79,6 +79,7 @@ function getPromptMeta(item: ComposerNote, lang: string): CachedPromptMeta {
 }
 
 const promptKeyExtractor = (item: ComposerNote) => `${item.projectId}:${item.id}`;
+const touch = StyleSheet.create({ through: { pointerEvents: "box-none" }, ignore: { pointerEvents: "none" } });
 const waitingLabel = (state: string) => t(state === "held" ? "composer.held" : state === "sending" ? "composer.sending" : "composer.waiting");
 
 export function PromptPicker({
@@ -103,6 +104,7 @@ export function PromptPicker({
   const desktopPopover = useDesktopPopoverBounds(presentation === "popover" && !compact);
   const [query, setQuery] = useState(initialQuery);
   const [searchQuery, setSearchQuery] = useState(initialQuery);
+  const [activeTag, setActiveTag] = useState<string | null>(null);
   const [selected, setSelected] = useState<ComposerNote | null>(initialNote);
   const [values, setValues] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -178,12 +180,41 @@ export function PromptPicker({
     staleTime: 30_000, gcTime: 10 * 60_000, refetchOnWindowFocus: false, retry: false,
   });
 
+  const availableTags = useMemo(() => {
+    const source = needsTruncatedServerSearch
+      ? (serverSearch.data?.items ?? library.data?.items ?? [])
+      : (library.data?.items ?? []);
+    const seen = new Set<string>();
+    for (const item of source) {
+      for (const raw of item.tags ?? []) {
+        const clean = raw.trim();
+        if (clean) seen.add(clean);
+      }
+    }
+    return Array.from(seen).sort((a, b) => a.localeCompare(b, language));
+  }, [needsTruncatedServerSearch, serverSearch.data?.items, library.data?.items, language]);
+
+  useEffect(() => {
+    if (activeTag && !availableTags.includes(activeTag)) {
+      setActiveTag(null);
+    }
+  }, [activeTag, availableTags]);
+
+  const toggleTagFilter = useCallback((tag: string) => {
+    setActiveTag(current => (current === tag ? null : tag));
+  }, []);
+
   const activeItems = useMemo(() => {
-    if (needsTruncatedServerSearch) return serverSearch.data?.items ?? [];
-    const base = library.data?.items ?? [];
-    const needle = searchQuery.trim().toLocaleLowerCase();
-    return needle ? base.filter(i => `${i.title}\n${i.body}\n${(i.tags ?? []).join(" ")}\n${i.projectName}`.toLocaleLowerCase().includes(needle)) : base;
-  }, [needsTruncatedServerSearch, serverSearch.data?.items, library.data?.items, searchQuery]);
+    const base = needsTruncatedServerSearch
+      ? (serverSearch.data?.items ?? [])
+      : (() => {
+          const list = library.data?.items ?? [];
+          const needle = searchQuery.trim().toLocaleLowerCase();
+          return needle ? list.filter(i => `${i.title}\n${i.body}\n${(i.tags ?? []).join(" ")}\n${i.projectName}`.toLocaleLowerCase().includes(needle)) : list;
+        })();
+    if (!activeTag) return base;
+    return base.filter(i => (i.tags ?? []).some(tag => tag.trim() === activeTag));
+  }, [needsTruncatedServerSearch, serverSearch.data?.items, library.data?.items, searchQuery, activeTag]);
 
   const activePayload = needsTruncatedServerSearch ? (serverSearch.data ?? library.data) : library.data;
   const activePending = needsTruncatedServerSearch ? serverSearch.isPending && !serverSearch.data : library.isPending && !library.data;
@@ -437,21 +468,45 @@ export function PromptPicker({
     return (
       <View style={[{ borderWidth: hairline, borderColor: toneColor(theme, "violet", "line"), borderRadius: radius.md, backgroundColor: theme.colors.surface1, overflow: "hidden" }, cardElevation(theme)]}>
         <View style={{ flexDirection: "row", alignItems: "stretch" }}>
-          <Pressable accessibilityRole="button" accessibilityLabel={t("composer.choosePrompt", { title: item.title })} onPress={() => choose(item)}
-            style={s => ({ flex: 1, minWidth: 0, padding: space.md, gap: space.xs, backgroundColor: hoverable(s).pressed || hoverable(s).hovered ? toneColor(theme, "violet", "soft") : "transparent" })}>
-            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
-              {item.pinned ? <Icon name="Pin" size={iconSize.sm} color={hue(theme, "amber")} /> : null}
-              <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+          <View style={{ flex: 1, minWidth: 0, position: "relative" }}>
+            <Pressable accessibilityRole="button" accessibilityLabel={t("composer.choosePrompt", { title: item.title })} onPress={() => choose(item)}
+              style={s => ({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: hoverable(s).pressed || hoverable(s).hovered ? toneColor(theme, "violet", "soft") : "transparent" })} />
+            <View style={[touch.through, { padding: space.md, gap: space.xs }]}>
+              <View style={[touch.ignore, { flexDirection: "row", alignItems: "center", gap: space.xs }]}>
+                {item.pinned ? <Icon name="Pin" size={iconSize.sm} color={hue(theme, "amber")} /> : null}
+                <Text numberOfLines={2} style={{ flexShrink: 1, minWidth: 0, color: theme.colors.foreground, fontSize: fontSize.body, fontWeight: "600" }}>{item.title}</Text>
+              </View>
+              {item.body ? <Text numberOfLines={2} style={[touch.ignore, { color: theme.colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }]}>{item.body}</Text> : null}
+              <View style={[touch.through, { flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }]}>
+                <Text style={[touch.ignore, { color: hue(theme, "violet", "text"), fontSize: fontSize.meta }]}>
+                  {variableCount ? t("composer.projectVariables", { project: item.projectName, count: variableCount }) : item.projectName}
+                </Text>
+                {isQuickOn ? <View style={touch.ignore}><Badge theme={theme} label={t("composer.quickToggleOn")} icon="Zap" tone="violet" /></View> : null}
+                {(item.tags ?? []).slice(0, 4).map((rawTag, idx) => {
+                  const clean = rawTag.trim();
+                  if (!clean) return null;
+                  const tagSelected = activeTag === clean;
+                  return (
+                    <Pressable
+                      key={`${clean}-${idx}`}
+                      testID={`prompt-card-tag-${item.id}-${clean}`}
+                      accessibilityRole="button"
+                      accessibilityLabel={`#${clean}`}
+                      accessibilityState={{ selected: tagSelected }}
+                      hitSlop={{ top: 4, bottom: 4, left: 2, right: 2 }}
+                      onPress={event => {
+                        (event as { stopPropagation?: () => void } | undefined)?.stopPropagation?.();
+                        toggleTagFilter(clean);
+                      }}
+                      style={s => ({ opacity: hoverable(s).pressed ? 0.72 : 1 })}
+                    >
+                      <Badge theme={theme} label={`#${clean}`} tone={tagSelected ? "violet" : "neutral"} />
+                    </Pressable>
+                  );
+                })}
+              </View>
             </View>
-            {item.body ? <Text numberOfLines={2} style={{ color: theme.colors.foregroundMuted, fontSize: fontSize.small, lineHeight: 19 }}>{item.body}</Text> : null}
-            <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs }}>
-              <Text style={{ color: hue(theme, "violet", "text"), fontSize: fontSize.meta }}>
-                {variableCount ? t("composer.projectVariables", { project: item.projectName, count: variableCount }) : item.projectName}
-              </Text>
-              {isQuickOn ? <Badge theme={theme} label={t("composer.quickToggleOn")} icon="Zap" tone="violet" /> : null}
-              {(item.tags ?? []).slice(0, 4).map(tag => <Badge key={tag} theme={theme} label={`#${tag}`} tone="neutral" />)}
-            </View>
-          </Pressable>
+          </View>
           {quick ? (
             <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingHorizontal: space.sm }}>
               <Button theme={theme} label={t("composer.copyShort")} accessibilityLabel={t("composer.copy")} icon="Copy" size="sm" compact={compact} disabled={busy} onPress={() => void copyValue(quick.plainText)} />
@@ -472,7 +527,7 @@ export function PromptPicker({
         ) : null}
       </View>
     );
-  }, [agentId, busy, busyKey, choose, compact, copyValue, library.data?.promptsById, mutatingPrompt, openEditorFor, quickItemIds, renderToggleChip, rowMetaAndTarget, send, storeEditable, theme, togglePinPrompt, toggleQuickPrompt]);
+  }, [activeTag, agentId, busy, busyKey, choose, compact, copyValue, library.data?.promptsById, mutatingPrompt, openEditorFor, quickItemIds, renderToggleChip, rowMetaAndTarget, send, storeEditable, theme, togglePinPrompt, toggleQuickPrompt, toggleTagFilter]);
 
   const hasStatusBanners = Boolean(error || delivered || (waiting && waitingView?.state === "held") || (uncertain && !error) || deferred.views.length > 0 || confirmDelete);
   const statusBanners = (
@@ -502,7 +557,9 @@ export function PromptPicker({
   return (
     <View testID="prompt-picker" style={{
       width: desktopPopover ? desktopPopover.width : "100%",
-      maxWidth: desktopPopover ? "100%" : presentation === "screen" ? 760 : 640, minWidth: 0,
+      maxWidth: desktopPopover ? "100%" : presentation === "screen" ? 760 : 640,
+      ...(presentation === "screen" ? { alignSelf: "center" } : {}),
+      minWidth: 0,
       ...(desktopPopover ? { maxHeight: desktopPopover.maxHeight } : { flexGrow: 1, flexShrink: 1, minHeight: 0, maxHeight: "100%" }),
       gap: space.sm, padding: compact ? space.sm : space.md, backgroundColor: theme.colors.surface0,
     }}>
@@ -540,11 +597,46 @@ export function PromptPicker({
           <View style={{ flexShrink: 0, gap: space.sm }}>
             {statusBanners}
             <SearchField theme={theme} value={query} onChangeText={v => setQuery(v.slice(0, 300))} placeholder={t("composer.searchPlaceholder")} accessibilityLabel={t("composer.searchLabel")} grow={false} />
+            {availableTags.length > 0 ? (
+              <ScrollView
+                testID="prompt-tag-filter-bar"
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                keyboardShouldPersistTaps="handled"
+                style={{ flexGrow: 0, flexShrink: 0 }}
+                contentContainerStyle={{ flexDirection: "row", alignItems: "center", gap: space.xs, paddingVertical: 2 }}
+              >
+                <Chip
+                  theme={theme}
+                  testID="prompt-tag-filter-all"
+                  compact={compact}
+                  label={t("composer.allTags")}
+                  selected={activeTag === null}
+                  tone={activeTag === null ? "violet" : undefined}
+                  onPress={() => setActiveTag(null)}
+                />
+                {availableTags.map(tag => {
+                  const tagSelected = activeTag === tag;
+                  return (
+                    <Chip
+                      key={tag}
+                      theme={theme}
+                      testID={`prompt-tag-filter-${tag}`}
+                      compact={compact}
+                      label={`#${tag}`}
+                      selected={tagSelected}
+                      tone={tagSelected ? "violet" : undefined}
+                      onPress={() => toggleTagFilter(tag)}
+                    />
+                  );
+                })}
+              </ScrollView>
+            ) : null}
             {activePending ? <ActivityIndicator color={hue(theme, "blue")} /> : null}
             {activeError ? <Banner theme={theme} tone="danger" message={formatComposerError(activeError)} action={{ label: t("composer.retry"), onPress: refetchActive }} /> : null}
             {!!activePayload?.unavailable && <Banner theme={theme} tone="warning" message={t("composer.unavailableBoards", { count: activePayload.unavailable })} />}
           </View>
-          <VirtualFlatList key="list:browse" testID="prompt-picker-scroll" data={activeItems} keyExtractor={promptKeyExtractor}
+          <VirtualFlatList key="list:browse" testID="prompt-picker-scroll" data={activeItems} extraData={activeTag} keyExtractor={promptKeyExtractor}
             initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5} keyboardShouldPersistTaps="handled" nestedScrollEnabled
             style={scrollStyle} contentContainerStyle={listContentStyle}
             ListEmptyComponent={!activePending && activePayload ? (

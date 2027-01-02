@@ -374,6 +374,7 @@ describe("packaging", () => {
     });
     const localInputs = Object.keys(serverEntry.metafile.inputs).filter(input => packageOf(input) === null);
     expect(localInputs.filter(input => input.startsWith("client/"))).toEqual([]);
+    expect(localInputs.filter(input => input.startsWith("server/generated/") && input.endsWith("-chunk.txt"))).toEqual([]);
     expect(localInputs.every(input => input === "index.server.ts" || input.startsWith("server/") || input.startsWith("shared/"))).toBe(true);
     expect(localInputs).toEqual(expect.arrayContaining([
       "server/unified-db.ts",

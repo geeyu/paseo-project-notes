@@ -4,6 +4,7 @@ import { create } from "react-test-renderer";
 import { environmentManager, notifyManager } from "@tanstack/react-query";
 import { bindTranslator, createTranslator } from "../shared/i18n";
 import { BUILTIN_CATALOGS } from "../server/locales";
+import { t } from "../shared/text";
 import type { ChatNote } from "../shared/launch";
 import type { BoardItem } from "../shared/board";
 import { watchWorkspaceStateSub } from "../shared/reconcile";
@@ -607,27 +608,34 @@ describe("chat footer", () => {
     }
   });
 
-  it("creates a child subtask in place, binds it to the current Space, and switches active focus to the new subtask (AC-T2)", async () => {
-    const childId = "00000000-0000-4000-8000-000000000088";
+  it("creates consecutive sibling subtasks under the same parent without nesting, defaults status to todo, shows parent hint, and retains both in +N switcher (AC-T2)", async () => {
+    const child1Id = "00000000-0000-4000-8000-000000000088";
+    const child2Id = "00000000-0000-4000-8000-000000000091";
+    const createdIds = [child1Id, child2Id];
+    let createIdx = 0;
+    const writeFieldsList: Array<Partial<BoardItem>> = [];
     const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
       if (contract.name === "project-notes.workspace-note") return { note, notes: [note] };
-      if (contract.name === "project-notes.design-status") return { [note.itemId]: null, [childId]: null };
+      if (contract.name === "project-notes.design-status") return { [note.itemId]: null, [child1Id]: null, [child2Id]: null };
       if (contract.name === "project-notes.write") {
         const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+        writeFieldsList.push(fields);
+        const nextId = createdIds[createIdx++] ?? child2Id;
         const createdItem: BoardItem = {
           ...task,
-          id: childId,
+          id: nextId,
           title: fields.title ?? "子任务",
-          status: fields.status ?? "doing",
+          status: fields.status ?? "todo",
           workType: fields.workType ?? "requirement",
           parentId: fields.parentId ?? null,
           poolId: fields.poolId ?? null,
           revision: 1,
         };
-        return { compact: true, board: { projectId: "prj_x", revision: 2, items: [createdItem] }, item: createdItem, itemId: childId, replayed: false };
+        return { compact: true, board: { projectId: "prj_x", revision: 2 + createIdx, items: [createdItem] }, item: createdItem, itemId: nextId, replayed: false };
       }
       if (contract.name === "project-notes.bind-workspace") {
-        return { launchId: "bind-sub-1", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: childId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
+        const req = input as { itemId: string };
+        return { launchId: `bind-sub-${req.itemId}`, stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: req.itemId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
       }
       throw new Error(`unexpected ${contract.name}`);
     });
@@ -641,50 +649,66 @@ describe("chat footer", () => {
       await act(async () => { addBtn.props.onPress(); });
       const input = tree.root.findByProps({ testID: "chat-footer-subtask-input" });
       expect(input.props.style.fontSize).toBe(16);
+      const parentHint = tree.root.findByProps({ testID: "chat-footer-subtask-parent-hint" });
+      expect(parentHint.props.children).toBe(t("boot.subtaskParentHint", { title: note.title }));
 
       // Escape collapses the inline subtask input cleanly without issuing writes.
       await act(async () => { input.props.onKeyPress({ nativeEvent: { key: "Escape" } }); });
       expect(tree.root.findAll(node => node.props.testID === "chat-footer-subtask-input")).toHaveLength(0);
       expect(rpc).not.toHaveBeenCalledWith(expect.objectContaining({ name: "project-notes.write" }), expect.anything());
 
-      // Reopen, enter title, and submit via Enter -> writes child task with parentId, binds Space, and switches focus.
+      // Reopen and create 2 consecutive sibling subtasks -> both attach to the original parent (no nesting) with status="todo".
       await act(async () => { tree.root.findByProps({ testID: "chat-footer-add-subtask" }).props.onPress(); });
-      const input2 = tree.root.findByProps({ testID: "chat-footer-subtask-input" });
-      await act(async () => { input2.props.onChangeText("补齐回归单测"); });
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("补齐回归单测"); });
       await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
       await act(async () => { await Promise.resolve(); await Promise.resolve(); });
 
+      // Input clears and stays open for consecutive splitting while active focus stays on the parent task.
+      expect(tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.value).toBe("");
+      expect(tree.root.findByProps({ testID: "chat-footer-subtask-parent-hint" }).props.children).toBe(t("boot.subtaskParentHint", { title: note.title }));
+      expect(text(tree)).toContain("登录页崩溃");
+
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("验证边界场景"); });
+      await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); });
+
+      expect(writeFieldsList).toHaveLength(2);
+      expect(writeFieldsList[0]).toMatchObject({
+        kind: "task",
+        title: "补齐回归单测",
+        status: "todo",
+        workType: "requirement",
+        parentId: note.itemId,
+        poolId: "prj_x",
+      });
+      expect(writeFieldsList[1]).toMatchObject({
+        kind: "task",
+        title: "验证边界场景",
+        status: "todo",
+        workType: "requirement",
+        parentId: note.itemId,
+        poolId: "prj_x",
+      });
       expect(rpc).toHaveBeenCalledWith(
-        expect.objectContaining({ name: "project-notes.write" }),
-        expect.objectContaining({
-          projectId: "prj_x",
-          compactResponse: true,
-          operation: expect.objectContaining({
-            type: "create",
-            fields: expect.objectContaining({
-              kind: "task",
-              title: "补齐回归单测",
-              status: "doing",
-              workType: "requirement",
-              parentId: note.itemId,
-              poolId: "prj_x",
-            }),
-          }),
-        }),
+        expect.objectContaining({ name: "project-notes.bind-workspace" }),
+        expect.objectContaining({ itemId: child1Id, sourceProjectId: "prj_x", workspaceId: "wks_1", agentId: "agent-1" }),
       );
       expect(rpc).toHaveBeenCalledWith(
         expect.objectContaining({ name: "project-notes.bind-workspace" }),
-        expect.objectContaining({
-          itemId: childId,
-          sourceProjectId: "prj_x",
-          workspaceId: "wks_1",
-          agentId: "agent-1",
-        }),
+        expect.objectContaining({ itemId: child2Id, sourceProjectId: "prj_x", workspaceId: "wks_1", agentId: "agent-1" }),
       );
-      // Inline input closes, active title switches immediately to the new subtask, and multi-task switcher reflects parent + child.
-      expect(tree.root.findAll(node => node.props.testID === "chat-footer-subtask-input")).toHaveLength(0);
-      expect(text(tree)).toContain("补齐回归单测");
-      expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
+
+      // Opening +N switcher panel lists parent + both siblings with 1/3 position indicator and switches focus on tap.
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher-panel")).toHaveLength(1);
+      expect(tree.root.findByProps({ testID: "chat-footer-task-switcher-counter" }).props.children).toBe("1/3");
+      expect(tree.root.findAll(node => node.props.testID === `chat-footer-task-option-${note.itemId}`)).toHaveLength(1);
+      expect(tree.root.findAll(node => node.props.testID === `chat-footer-task-option-${child1Id}`)).toHaveLength(1);
+      expect(tree.root.findAll(node => node.props.testID === `chat-footer-task-option-${child2Id}`)).toHaveLength(1);
+
+      await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${child2Id}` }).props.onPress(); });
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher-panel")).toHaveLength(0);
+      expect(text(tree)).toContain("验证边界场景");
     } finally {
       await act(async () => { tree.unmount(); });
     }
@@ -720,24 +744,33 @@ describe("chat footer", () => {
     }
   });
 
-  it("merges wsResult.notes in task-launched Spaces (itemId set) and keeps newly split subtask focused across 250ms stateBus refreshes", async () => {
-    const childId = "00000000-0000-4000-8000-000000000089";
-    const childNote: ChatNote = {
+  it("merges wsResult.notes in task-launched Spaces (itemId set), preserves both consecutive subtasks across 250ms refreshes, and supports switcher selection", async () => {
+    const child1Id = "00000000-0000-4000-8000-000000000089";
+    const child2Id = "00000000-0000-4000-8000-000000000092";
+    const child1Note: ChatNote = {
       projectId: "prj_x",
-      itemId: childId,
-      title: "任务启动态子任务",
-      status: "doing",
+      itemId: child1Id,
+      title: "任务启动态子任务一",
+      status: "todo",
+      workType: "requirement",
+    };
+    const child2Note: ChatNote = {
+      projectId: "prj_x",
+      itemId: child2Id,
+      title: "任务启动态子任务二",
+      status: "todo",
       workType: "requirement",
     };
 
     // Pure merge helper deduplicates primary while retaining additional Space-linked notes.
-    expect(mergePrimaryAndWorkspaceNotes(note, [childNote, note], childNote)).toEqual([note, childNote]);
-    expect(mergePrimaryAndWorkspaceNotes(note, undefined, childNote)).toEqual([note, childNote]);
+    expect(mergePrimaryAndWorkspaceNotes(note, [child1Note, note], child1Note)).toEqual([note, child1Note]);
+    expect(mergePrimaryAndWorkspaceNotes(note, undefined, child1Note)).toEqual([note, child1Note]);
     expect(mergePrimaryAndWorkspaceNotes(note, [], null)).toEqual([note]);
 
     vi.useFakeTimers();
     try {
       let workspaceNotes: ChatNote[] = [note];
+      let createCount = 0;
       const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
         if (contract.name === "project-notes.task-context") {
           return { task, ancestors: [], descendants: [], linkedSpaces: [], linkedDesigns: [], summaries: [] };
@@ -746,25 +779,28 @@ describe("chat footer", () => {
           return { note: workspaceNotes[0] ?? null, notes: [...workspaceNotes], spaceDesign: null, spaceDesignCount: 0 };
         }
         if (contract.name === "project-notes.design-status") {
-          return { [note.itemId]: null, [childId]: null };
+          return { [note.itemId]: null, [child1Id]: null, [child2Id]: null };
         }
         if (contract.name === "project-notes.write") {
           const fields = (input as { operation: { fields: Partial<BoardItem> } }).operation.fields;
+          const next = createCount++ === 0 ? child1Note : child2Note;
           const createdItem: BoardItem = {
             ...task,
-            id: childId,
-            title: fields.title ?? childNote.title,
-            status: fields.status ?? "doing",
+            id: next.itemId,
+            title: fields.title ?? next.title,
+            status: fields.status ?? "todo",
             workType: fields.workType ?? "requirement",
             parentId: fields.parentId ?? null,
             poolId: fields.poolId ?? null,
             revision: 1,
           };
-          return { compact: true, board: { projectId: "prj_x", revision: 2, items: [createdItem] }, item: createdItem, itemId: childId, replayed: false };
+          return { compact: true, board: { projectId: "prj_x", revision: 2 + createCount, items: [createdItem] }, item: createdItem, itemId: next.itemId, replayed: false };
         }
         if (contract.name === "project-notes.bind-workspace") {
-          workspaceNotes = [childNote, note];
-          return { launchId: "bind-sub-2", stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: childId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
+          const req = input as { itemId: string };
+          const bound = req.itemId === child1Id ? child1Note : child2Note;
+          workspaceNotes = [bound, ...workspaceNotes.filter(n => n.itemId !== bound.itemId)];
+          return { launchId: `bind-sub-${req.itemId}`, stage: "started", workspaceId: "wks_1", agentId: "agent-1", itemId: req.itemId, error: null, replayed: false, at: "2026-12-31T00:00:00.000Z" };
         }
         throw new Error(`unexpected ${contract.name}`);
       });
@@ -786,16 +822,21 @@ describe("chat footer", () => {
         await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
         expect(text(tree)).toContain("登录页崩溃");
 
+        // Split 2 sibling subtasks consecutively without losing parent focus.
         await act(async () => { tree.root.findByProps({ testID: "chat-footer-add-subtask" }).props.onPress(); });
-        await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("任务启动态子任务"); });
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("任务启动态子任务一"); });
         await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
         await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
 
-        expect(text(tree)).toContain("任务启动态子任务");
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onChangeText("任务启动态子任务二"); });
+        await act(async () => { await tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.onSubmitEditing(); });
+        await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+        expect(text(tree)).toContain("登录页崩溃");
         expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
 
         const wsReadsBeforePush = rpc.mock.calls.filter(([c]) => c.name === "project-notes.workspace-note").length;
-        // Trigger leading + trailing (250ms coalesced) stateBus refresh after subtask bind.
+        // Trigger leading + trailing (250ms coalesced) stateBus refresh after subtask binds.
         await act(async () => {
           pushWorkspaceState?.({ version: 2, workspaceId: "wks_1", reason: "board", at: "2026-12-31T00:00:00.000Z" });
           pushWorkspaceState?.({ version: 3, workspaceId: "wks_1", reason: "board", at: "2026-12-31T00:00:00.100Z" });
@@ -809,15 +850,19 @@ describe("chat footer", () => {
 
         const wsReadsAfterPush = rpc.mock.calls.filter(([c]) => c.name === "project-notes.workspace-note").length;
         expect(wsReadsAfterPush).toBeGreaterThan(wsReadsBeforePush);
-        // Active focus stays on the newly created subtask (never snaps back to parent) and switcher stays available.
-        expect(text(tree)).toContain("任务启动态子任务");
-        expect(tree.root.findAll(node => node.props.testID === "chat-footer-task-switcher")).toHaveLength(1);
-
-        // Multi-task switcher cycles cleanly between the new subtask and parent task.
-        await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+        // Active focus stays on parent, and both subtasks survive in the +N switcher panel after refresh.
         expect(text(tree)).toContain("登录页崩溃");
         await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
-        expect(text(tree)).toContain("任务启动态子任务");
+        expect(tree.root.findByProps({ testID: "chat-footer-task-switcher-counter" }).props.children).toBe("1/3");
+        expect(tree.root.findAll(node => node.props.testID === `chat-footer-task-option-${child1Id}`)).toHaveLength(1);
+        expect(tree.root.findAll(node => node.props.testID === `chat-footer-task-option-${child2Id}`)).toHaveLength(1);
+
+        // Selecting a subtask from the switcher focuses it cleanly and persists across switching back.
+        await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${child1Id}` }).props.onPress(); });
+        expect(text(tree)).toContain("任务启动态子任务一");
+        await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
+        await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${note.itemId}` }).props.onPress(); });
+        expect(text(tree)).toContain("登录页崩溃");
       } finally {
         await act(async () => { tree.unmount(); });
       }
@@ -842,7 +887,7 @@ describe("chat footer", () => {
           ...task,
           id: childId,
           title: fields.title ?? "防双击子任务",
-          status: "doing",
+          status: "todo",
           workType: "requirement",
           parentId: fields.parentId ?? null,
           poolId: fields.poolId ?? null,
@@ -907,7 +952,113 @@ describe("chat footer", () => {
         await Promise.resolve();
         await Promise.resolve();
       });
+      expect(tree.root.findByProps({ testID: "chat-footer-subtask-input" }).props.value).toBe("");
+      await act(async () => { tree.root.findByProps({ testID: "chat-footer-task-switcher" }).props.onPress(); });
       expect(text(tree)).toContain("防双击子任务");
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("renders a neutral loading skeleton instead of flashing UnboundFooterBar while footerQuery is pending", async () => {
+    let resolveWorkspaceNote!: (value: { note: ChatNote | null }) => void;
+    const rpc = vi.fn(async (contract: { name: string }) => {
+      if (contract.name === "project-notes.workspace-note") {
+        return new Promise(resolve => { resolveWorkspaceNote = resolve as typeof resolveWorkspaceNote; });
+      }
+      return {};
+    });
+
+    let tree!: ReturnType<typeof create>;
+    await act(async () => {
+      tree = create(createElement(ChatNoteFooter, {
+        agentId: "agent-loading-1",
+        openScreen: vi.fn(),
+        theme,
+        host: { id: "host", label: "Paseo" },
+        layout: { compact: false, platform: "web" },
+        client: { rpc },
+        directory: directoryFor("wks_loading"),
+      } as never));
+    });
+    try {
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-loading")).toHaveLength(1);
+      expect(text(tree)).not.toContain("绑定任务");
+
+      await act(async () => {
+        resolveWorkspaceNote({ note: null });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(tree.root.findAll(node => node.props.testID === "chat-footer-loading")).toHaveLength(0);
+      expect(text(tree)).toContain("绑定任务");
+    } finally {
+      await act(async () => { tree.unmount(); });
+    }
+  });
+
+  it("keeps DesignPill stable via placeholderData when switching tasks and enforces non-overlapping compact hitSlop and maxWidth", async () => {
+    const secondNote: ChatNote = {
+      projectId: "prj_x",
+      itemId: "00000000-0000-4000-8000-000000000095",
+      title: "第二条关联任务",
+      status: "todo",
+      workType: "requirement",
+    };
+    let resolveSecondDesign!: (value: Record<string, unknown>) => void;
+    const rpc = vi.fn(async (contract: { name: string }, input?: unknown) => {
+      if (contract.name === "project-notes.workspace-note") {
+        return { note, notes: [note, secondNote] };
+      }
+      if (contract.name === "project-notes.design-status") {
+        const ids = (input as { itemIds?: string[] })?.itemIds ?? [];
+        if (ids.includes(secondNote.itemId)) {
+          return new Promise(resolve => { resolveSecondDesign = resolve; });
+        }
+        return {
+          [note.itemId]: { branch: "main", commit: "abcdef12", updatedAt: null, lifecycleState: "in_review", workingVersion: "v1.0", openDecisions: 1 },
+        };
+      }
+      return {};
+    });
+
+    const tree = create(createElement(ChatNoteFooter, {
+      agentId: "agent-compact-1",
+      openScreen: vi.fn(),
+      theme,
+      host: { id: "host", label: "Paseo" },
+      layout: { compact: true, platform: "web" },
+      client: { rpc },
+      directory: directoryFor("wks_compact"),
+    } as never));
+    try {
+      await act(async () => { await Promise.resolve(); await Promise.resolve(); await Promise.resolve(); });
+
+      // Compact DesignPill clamps maxWidth to 104 and uses horizontal hitSlop <= 2 to avoid overlapping adjacent controls across gap=6.
+      const designBtn = tree.root.findAll(node => node.props.accessibilityLabel === "设计 · 待确认").at(-1)!;
+      const designStyle = typeof designBtn.props.style === "function" ? designBtn.props.style({ pressed: false }) : designBtn.props.style;
+      expect(designStyle.maxWidth).toBe(104);
+      expect(designBtn.props.hitSlop).toMatchObject({ left: 2, right: 2 });
+
+      const switcherBtn = tree.root.findByProps({ testID: "chat-footer-task-switcher" });
+      const addSubtaskBtn = tree.root.findByProps({ testID: "chat-footer-add-subtask" });
+      expect(switcherBtn.props.hitSlop).toMatchObject({ left: 2, right: 2 });
+      expect(addSubtaskBtn.props.hitSlop).toMatchObject({ left: 2, right: 2 });
+
+      // Switch to secondNote via +1 panel: while secondNote's designStatus query is pending, DesignPill stays mounted without flicker.
+      await act(async () => { switcherBtn.props.onPress(); });
+      expect(tree.root.findByProps({ testID: "chat-footer-task-switcher-counter" }).props.children).toBe("1/2");
+      await act(async () => { tree.root.findByProps({ testID: `chat-footer-task-option-${secondNote.itemId}` }).props.onPress(); });
+      expect(text(tree)).toContain("第二条关联任务");
+      expect(text(tree)).toContain("设计 · 待确认");
+
+      // Once secondNote's designStatus resolves to null, DesignPill clears cleanly.
+      await act(async () => {
+        resolveSecondDesign({ [secondNote.itemId]: null });
+        await Promise.resolve();
+        await Promise.resolve();
+      });
+      expect(text(tree)).not.toContain("设计 · 待确认");
     } finally {
       await act(async () => { tree.unmount(); });
     }

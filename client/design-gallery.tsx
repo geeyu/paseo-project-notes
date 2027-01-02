@@ -213,8 +213,8 @@ function ProjectMeta({ theme, poolName, linkedTaskCount, versionLabel, commentCo
 
 const designKeyExtractor = (design: DesignLibraryEntryView) => `${design.key}/${design.slug}`;
 
-const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing, shareBusy, dense = false, tight = false, horizontal = false, compact = false, onOpen, onMore, onShare, onStatus }: {
-  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean; dense?: boolean; tight?: boolean; horizontal?: boolean; compact?: boolean;
+const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing, shareBusy, focused = false, dense = false, tight = false, horizontal = false, compact = false, onOpen, onMore, onShare, onStatus }: {
+  theme: PluginTheme; design: DesignLibraryEntryView; poolName: string; sharing: boolean; shareBusy?: boolean; focused?: boolean; dense?: boolean; tight?: boolean; horizontal?: boolean; compact?: boolean;
   onOpen(design: DesignLibraryEntryView): void; onMore(design: DesignLibraryEntryView): void; onShare(design: DesignLibraryEntryView): void; onStatus?(design: DesignLibraryEntryView): void;
 }) {
   const { colors } = theme;
@@ -230,7 +230,14 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
   const openDecisions = design.openDecisions ?? 0, commentCount = design.commentCount ?? 0;
   const title = designDisplayTitle(design), noteTitle = sanitizeDisplayTitle(design.noteTitle);
   const pad = dense ? 12 : 14;
-  const borderColor = hovered ? withAlpha(colors.foreground, dark ? 0.2 : 0.16) : dark ? withAlpha(colors.foreground, 0.08) : withAlpha(colors.border, 0.95);
+  const focusRingColor = toneColor(theme, "accent", "mark");
+  const borderColor = focused
+    ? toneColor(theme, "accent", "line")
+    : hovered
+      ? withAlpha(colors.foreground, dark ? 0.2 : 0.16)
+      : dark
+        ? withAlpha(colors.foreground, 0.08)
+        : withAlpha(colors.border, 0.95);
 
   const archivedContent = (
     <>
@@ -263,8 +270,8 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
   const moreButton = <IconButton theme={theme} testID={`design-card-more-${design.key}-${design.slug}`} icon="Ellipsis" size="sm" compact={compact} label={t("ui.moreTitle", { title })} onPress={() => onMore(design)} />;
 
   return (
-    <View {...webHoverProps(setHovered)} style={[{ position: "relative", borderRadius: radius.lg, borderWidth: hairline, borderColor, backgroundColor: hovered && dark ? colors.surface2 : dark ? colors.surface1 : colors.surface0, overflow: "hidden" }, cardElevation(theme, hovered)]}>
-      <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title })} onPress={() => onOpen(design)}
+    <View {...webHoverProps(setHovered)} style={[{ position: "relative", borderRadius: radius.lg, borderWidth: hairline, borderColor, backgroundColor: (hovered || focused) && dark ? colors.surface2 : dark ? colors.surface1 : colors.surface0, overflow: "hidden" }, cardElevation(theme, hovered || focused)]}>
+      <Pressable testID={`design-card-${design.key}-${design.slug}`} accessibilityRole="button" accessibilityLabel={t("designLibrary.openWhiteboard", { title })} accessibilityState={{ selected: focused }} onPress={() => onOpen(design)}
         style={s => ({ position: "absolute", top: 0, right: 0, bottom: 0, left: 0, backgroundColor: hoverable(s).pressed ? colors.surface2 : "transparent" })} />
       {horizontal ? (
         <View style={[touch.through, { flexDirection: "row", alignItems: "center", gap: space.lg, paddingHorizontal: space.lg - 2, paddingVertical: space.md }]}>
@@ -302,6 +309,24 @@ const GalleryCard = memo(function GalleryCard({ theme, design, poolName, sharing
           <View style={{ position: "absolute", top: 8, right: 8 }}>{moreButton}</View>
         </>
       )}
+      {focused ? (
+        <View
+          testID={`design-card-focus-${design.key}-${design.slug}`}
+          style={[
+            touch.ignore,
+            {
+              position: "absolute",
+              top: 0,
+              right: 0,
+              bottom: 0,
+              left: 0,
+              borderRadius: radius.lg,
+              borderWidth: 2,
+              borderColor: focusRingColor,
+            },
+          ]}
+        />
+      ) : null}
     </View>
   );
 });
@@ -316,7 +341,7 @@ function reportKindMeta(kind: AttachedReportSummary["kind"]): { label: string; t
 export interface DesignGalleryProps {
   theme: PluginTheme; hostId?: string; designs: readonly DesignLibraryEntryView[]; attachedReports?: readonly AttachedReportSummary[];
   poolFilterId: string | null; needle: string; searchText: string; width: number; layout?: "board" | "list";
-  loading?: boolean; error?: string | null; sharingKey?: string | null; onRetry?(): void;
+  loading?: boolean; error?: string | null; sharingKey?: string | null; focusedDesignKey?: string | null; onRetry?(): void;
   poolNameOf(design: DesignLibraryEntryView): string; onOpen(design: DesignLibraryEntryView): void;
   onMore(design: DesignLibraryEntryView): void; onShare(design: DesignLibraryEntryView): void;
   onStatus?(design: DesignLibraryEntryView): void; onCreate(): void; onClearFilters(): void;
@@ -326,7 +351,7 @@ export interface DesignGalleryProps {
 /** The design view inside 项目: adapts cleanly across 3-col desktop kanban and 390px single-column mobile. */
 export function DesignGallery({
   theme, hostId = "default", designs, attachedReports = [], poolFilterId, needle, searchText, width, layout = "list",
-  loading = false, error = null, sharingKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onStatus, onCreate, onClearFilters, onOpenReport,
+  loading = false, error = null, sharingKey = null, focusedDesignKey = null, onRetry, poolNameOf, onOpen, onMore, onShare, onStatus, onCreate, onClearFilters, onOpenReport,
 }: DesignGalleryProps) {
   const { colors } = theme;
   const dark = isDarkTheme(theme);
@@ -419,12 +444,18 @@ export function DesignGallery({
     ];
   }, [visibleDesigns]);
 
+  const isDesignFocused = useCallback((design: DesignLibraryEntryView) => {
+    if (!focusedDesignKey) return false;
+    const keySlug = `${design.key}/${design.slug}`;
+    return focusedDesignKey === `design:${keySlug}` || focusedDesignKey === keySlug;
+  }, [focusedDesignKey]);
+
   const renderCard = useCallback((design: DesignLibraryEntryView, options: { dense?: boolean; horizontal?: boolean } = {}) => (
     <GalleryCard key={`${design.key}/${design.slug}`} theme={theme} design={design} poolName={poolNameOf(design)}
-      sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`}
+      sharing={sharingOf(design)} shareBusy={sharingKey === `${design.key}/${design.slug}`} focused={isDesignFocused(design)}
       dense={options.dense} tight={Boolean(options.dense && tightKanban)} horizontal={options.horizontal} compact={isNarrowPhone}
       onOpen={onOpen} onMore={onMore} onShare={onShare} onStatus={onStatus} />
-  ), [theme, poolNameOf, sharingOf, sharingKey, tightKanban, isNarrowPhone, onOpen, onMore, onShare, onStatus]);
+  ), [theme, poolNameOf, sharingOf, sharingKey, isDesignFocused, tightKanban, isNarrowPhone, onOpen, onMore, onShare, onStatus]);
   const renderListItem = useCallback(({ item }: { item: DesignLibraryEntryView }) => renderCard(item, { horizontal: horizontalList }), [renderCard, horizontalList]);
   const renderKanbanItem = useCallback(({ item }: { item: DesignLibraryEntryView }) => renderCard(item, { dense: true }), [renderCard]);
   const listContentContainerStyle = useMemo(() => ({ ...EMPTY_SCROLL_CONTENT, gap: 10 }), []);
@@ -482,7 +513,7 @@ export function DesignGallery({
           <Spacer />
           {col.id === "drafting" ? <IconButton theme={theme} icon="Plus" size="sm" label={t("designGallery.createDesign")} onPress={onCreate} /> : null}
         </View>
-        <VirtualFlatList data={col.items} keyExtractor={designKeyExtractor} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={5}
+        <VirtualFlatList data={col.items} extraData={focusedDesignKey} keyExtractor={designKeyExtractor} initialNumToRender={12} maxToRenderPerBatch={10} windowSize={5}
           style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" nestedScrollEnabled contentContainerStyle={laneContentContainerStyle}
           ListEmptyComponent={emptyLane} renderItem={renderKanbanItem} />
       </View>
@@ -579,7 +610,7 @@ export function DesignGallery({
             message={t("designGallery.noMatchesHint")} action={{ label: t("designGallery.clearFilters"), onPress: clearAll }} />
         </View>,
       ) : (
-        <VirtualFlatList data={visibleDesigns} keyExtractor={designKeyExtractor} initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5}
+        <VirtualFlatList data={visibleDesigns} extraData={focusedDesignKey} keyExtractor={designKeyExtractor} initialNumToRender={12} maxToRenderPerBatch={12} windowSize={5}
           style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={listContentContainerStyle} renderItem={renderListItem} />
       )}
     </View>

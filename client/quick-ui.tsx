@@ -249,7 +249,7 @@ function QuickManagerContent({ theme, hostId = "default", compact = false, open,
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, paddingLeft: 18 + space.sm }}>
             {(onEditPrompt || onEdit) ? <Button theme={theme} label={t("quick.edit")} icon="Pencil" size="sm" compact={compact} variant="secondary" disabled={busy || isHidden} onPress={edit} /> : null}
-            <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="Trash2" size="sm" compact={compact} tone="danger" disabled={busy} onPress={() => onRemove(entry)} />
+            <Button theme={theme} label={t("quick.delete")} accessibilityLabel={t("quick.deleteTitle", { title })} icon="X" size="sm" compact={compact} variant="secondary" disabled={busy} onPress={() => onRemove(entry)} />
           </View>
         </View>;
       })}</View> : <EmptyState theme={theme} icon="Zap" tone="accent" title={t("quick.emptyTitle")} message={t("quick.emptyMessage")} />}

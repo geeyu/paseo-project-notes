@@ -26,12 +26,12 @@ import {
   openLatestDesignDialog as openBootLatestDesignDialog,
   openTaskDialog as openBootTaskDialog,
 } from "./client/design-popover-bus";
-import { disposeDesignCanvasViewSlots } from "./client/design-canvas-view";
 import { disposeRuntimeSlots } from "./client/runtime-slots";
 import { createQuickStore } from "./client/quick-store";
 import type { QuickActions } from "./client/quick-send";
+import type { SpaceCockpitDialogs } from "./client/space-cockpit-base";
 import { createElement, useCallback, useEffect, useRef, useSyncExternalStore, type ComponentType } from "react";
-import { toneColor } from "./client/kit";
+import { toneColor } from "./client/tone";
 import { fontSize } from "./client/tokens";
 import { Animated, Easing, Platform, Text, View } from "react-native";
 import type { AgentDirectory } from "./client/agent-directory";
@@ -187,13 +187,23 @@ export default function contribute(client: PluginClientContext) {
       onPromptCountChange,
     });
   });
-  const NotesWorkspacePanel = withServices(lazyCockpit("project-notes"));
-  const ProjectTreeSidebar = lazyCockpit("project-tree");
   const footerDialogs: ChatFooterDialogs = {
     DesignDialog: lazyDialogs("DesignDialog"),
     TaskDialog: lazyDialogs("TaskDialog"),
     BindPicker: lazyDialogs("BindPicker"),
   };
+  const cockpitDialogs: SpaceCockpitDialogs = {
+    DesignDialog: footerDialogs.DesignDialog,
+    TaskDialog: footerDialogs.TaskDialog,
+    TaskCreateSheet: lazyDialogs("TaskCreateSheet"),
+    DesignLinkPickerModal: lazyDialogs("DesignLinkPickerModal"),
+    TaskNewDesignModal: lazyDialogs("TaskNewDesignModal"),
+  };
+  const LazyCockpitPanel = lazyCockpit("project-notes");
+  const NotesWorkspacePanel = function NotesWorkspacePanelView(props: object) {
+    return createElement(LazyCockpitPanel, { ...props, services, dialogs: cockpitDialogs });
+  };
+  const ProjectTreeSidebar = lazyCockpit("project-tree");
 
   const removers: (() => void)[] = [];
   const own = (remove: () => void) => { removers.push(remove); };
@@ -328,7 +338,6 @@ export default function contribute(client: PluginClientContext) {
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),
       () => quickChunk.dispose?.(),
       () => closeDesignDialog?.(),
-      () => disposeDesignCanvasViewSlots?.(),
       () => clearCachedChunkTexts(),
       () => resetPromptCache(),
       () => disposeDialogQueryClient(),

@@ -17,6 +17,7 @@ import { MediaPicture, createPasteImagesHandler, useMediaImagesDirectWithReader 
 import { promptEnvironmentRpc, structurePrompt } from "../shared/enhance";
 import { launchOptionsRpc, NO_REPO_ID } from "../shared/launch";
 import { isIos } from "./platform/capabilities";
+import { KEY_SCOPE_PRIORITY, useKeyScope } from "./platform/key-scope";
 import { createRpcDispatcher } from "./primitives/host-bridge";
 import { ReparentPicker } from "./primitives/reparent-picker";
 import { StatusSegmented } from "./primitives/task-status";
@@ -335,16 +336,39 @@ function EditorFormBody({ theme, hostId, editor, poolName, parentLabel, allItems
     </View>)}
   </View> : null;
   const canSave = !busy && !enhancing && !changedElsewhere && !bodyLocked && (fields.title.trim().length > 0 || fields.body.trim().length > 0);
+  const canSaveRef = useRef(canSave);
+  canSaveRef.current = canSave;
+  const onSaveRef = useRef(onSave);
+  onSaveRef.current = onSave;
+  useKeyScope(
+    KEY_SCOPE_PRIORITY.MODAL,
+    event => {
+      if (event.repeat || event.altKey) return false;
+      if (!(event.metaKey || event.ctrlKey) || event.key !== "Enter") return false;
+      if (!canSaveRef.current) return false;
+      event.preventDefault();
+      event.stopPropagation();
+      onSaveRef.current(latest.current.fields);
+      return true;
+    },
+    !parentPickerOpen,
+  );
   const startLabel = customStartLabel ?? t(designFirst ? "editor.createAndStartDesign" : "editor.createAndStart");
   const resolvedSubmitLabel = submitLabel ?? t(creating ? "editor.create" : "editor.save");
   const start = creating && fields.kind === "task" && onStart ? <Button theme={theme} label={startLabel} icon="Play" variant="primary" compact={compact} busy={busy} disabled={!canSave} onPress={() => onStart(latest.current.fields, designFirst ? "design-first" : undefined, profileId)} /> : null;
   const save = <Button testID={submitTestID} theme={theme} label={resolvedSubmitLabel} variant={start ? "secondary" : "primary"} compact={compact} busy={busy} disabled={!canSave} onPress={() => onSave(latest.current.fields)} />;
-  // Edit mode keeps a single 保存 action; copying a draft only exists while creating.
-  const copyDraft = creating ? <Button theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" compact={compact} onPress={() => onCopyDraft(latest.current.fields)} /> : null;
+  // Allow copying the in-flight draft while creating or whenever background updates disable saving (`changedElsewhere`).
+  const showCopyDraft = creating || changedElsewhere;
+  const copyDraft = showCopyDraft ? <Button testID="editor-copy-draft" theme={theme} label={t("editor.copyDraft")} icon="Copy" variant="ghost" compact={compact} onPress={() => onCopyDraft(latest.current.fields)} /> : null;
   const cancel = <Button theme={theme} label={t("editor.cancel")} compact={compact} disabled={busy} onPress={onCancel} />;
   const banners = changedElsewhere || error || hydrationFailed ? <View style={{ gap: space.sm }}>
     {hydrationFailed ? <Banner theme={theme} tone="warning" message={errorMessage(taskContextQuery.error, t("board.readFailed"))} action={{ label: t("board.retry"), onPress: () => void taskContextQuery.refetch() }} /> : null}
-    {changedElsewhere ? <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} /> : null}
+    {changedElsewhere ? (
+      <View testID="editor-changed-elsewhere-banner" style={{ gap: space.xs }}>
+        <Banner theme={theme} tone="warning" message={t("editor.changedElsewhere")} action={{ label: t("editor.loadLatest"), onPress: onLoadLatest }} />
+        {compact ? <View style={{ flexDirection: "row", alignItems: "center", justifyContent: "flex-end", gap: space.sm }}>{copyDraft}</View> : null}
+      </View>
+    ) : null}
     {error ? <Banner theme={theme} tone="danger" message={t("editor.errorDraftKept", { error })} /> : null}
   </View> : null;
   const bar = { gap: space.md, paddingHorizontal: space.xl, paddingVertical: space.md, borderColor: colors.surface2 };

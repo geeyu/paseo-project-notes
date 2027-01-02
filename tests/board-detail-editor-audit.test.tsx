@@ -135,6 +135,7 @@ const { NoteBody } = await import("../client/media");
 const { SpacesGlobalView } = await import("../client/spaces-global-view");
 const { WorkTreeView } = await import("../client/tree-view");
 const { NativeOverlayBoundary } = await import("../client/platform/overlay-portal");
+const { resetKeyScopes } = await import("../client/platform/key-scope");
 const { clearWorkbenchStoreCache, getWorkbenchStore } = await import("../client/workbench-state");
 const { writePref } = await import("../client/prefs");
 
@@ -620,6 +621,182 @@ describe("2. EditorForm audit fixes (Bug E2, Bug E3, Title Enter, compact edit C
     await press(footer, "取消");
     expect(onCancel).toHaveBeenCalledTimes(1);
     expect(onSave).not.toHaveBeenCalled();
+  });
+
+  it("exposes copyDraft when changedElsewhere is true in both desktop and compact edit modes so drafts are never lost", async () => {
+    const onCopyDraft = vi.fn();
+    const onCancel = vi.fn();
+    const onSave = vi.fn();
+    const existing = makeItem({ id: PARENT_ID, title: "长文需求", body: "初始正文" });
+
+    // Desktop edit mode with changedElsewhere=true -> save disabled, copyDraft visible & passes latest edited body, cancel stays enabled.
+    const desktop = await mountNode(createElement(EditorForm, {
+      theme,
+      hostId: "srv-audit",
+      editor: editorFor(existing),
+      busy: false,
+      compact: false,
+      error: null,
+      changedElsewhere: true,
+      pools,
+      repos: [{ id: "prj_git", name: "核心仓库" }],
+      onCancel,
+      onSave,
+      onCopyDraft,
+      onLoadLatest: vi.fn(),
+    }));
+
+    const bodyInput = desktop.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
+    await act(async () => { bodyInput.props.onChangeText("用户写了一半的长文草稿"); });
+
+    const saveBtn = desktop.root.find(node => is(node, "Pressable") && node.props.accessibilityLabel === "保存");
+    expect(saveBtn.props.disabled).toBe(true);
+    await pressTestId(desktop.root, "editor-copy-draft");
+    expect(onCopyDraft).toHaveBeenCalledWith(expect.objectContaining({ title: "长文需求", body: "用户写了一半的长文草稿" }));
+
+    await press(desktop.root, "取消");
+    expect(onCancel).toHaveBeenCalledTimes(1);
+
+    // Compact edit mode with changedElsewhere=true -> copyDraft renders inside the warning banner while compact footer keeps [取消, 保存].
+    onCopyDraft.mockClear();
+    const compactR = await mountNode(createElement(EditorForm, {
+      theme,
+      hostId: "srv-audit",
+      editor: editorFor(existing),
+      busy: false,
+      compact: true,
+      error: null,
+      changedElsewhere: true,
+      pools,
+      repos: [{ id: "prj_git", name: "核心仓库" }],
+      onCancel: vi.fn(),
+      onSave: vi.fn(),
+      onCopyDraft,
+      onLoadLatest: vi.fn(),
+    }));
+
+    const bannerWrap = compactR.root.find(node => is(node, "View") && node.props.testID === "editor-changed-elsewhere-banner");
+    await pressTestId(bannerWrap, "editor-copy-draft");
+    expect(onCopyDraft).toHaveBeenCalledWith(expect.objectContaining({ title: "长文需求", body: "初始正文" }));
+    const compactFooter = compactR.root.find(node => is(node, "View") && node.props.testID === "compact-editor-footer");
+    const compactFooterLabels = compactFooter.findAll(node => is(node, "Pressable") && typeof node.props.accessibilityLabel === "string")
+      .map(node => node.props.accessibilityLabel as string);
+    expect(compactFooterLabels).toEqual(["取消", "保存"]);
+  });
+
+  it("saves on Cmd/Ctrl+Enter on Web, respects changedElsewhere, and cleans up keydown listener on unmount", async () => {
+    const savedWindow = (globalThis as Record<string, unknown>).window;
+    const savedDocument = (globalThis as Record<string, unknown>).document;
+    const listeners: Array<{ type: string; handler: (ev: Record<string, unknown>) => void }> = [];
+    resetKeyScopes();
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (ev: Record<string, unknown>) => void) => {
+        listeners.push({ type, handler });
+      },
+      removeEventListener: (type: string, handler: (ev: Record<string, unknown>) => void) => {
+        const idx = listeners.findIndex(item => item.type === type && item.handler === handler);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    (globalThis as Record<string, unknown>).document = {
+      activeElement: null,
+      querySelectorAll: () => [],
+      querySelector: () => null,
+    };
+
+    const fireShortcut = (mods: { metaKey?: boolean; ctrlKey?: boolean; key?: string }) => {
+      const entry = listeners.find(item => item.type === "keydown");
+      const ev = {
+        key: mods.key ?? "Enter",
+        code: mods.key ?? "Enter",
+        metaKey: Boolean(mods.metaKey),
+        ctrlKey: Boolean(mods.ctrlKey),
+        altKey: false,
+        shiftKey: false,
+        repeat: false,
+        defaultPrevented: false,
+        target: { tagName: "TEXTAREA", isContentEditable: false, closest: () => null },
+        preventDefault: vi.fn(),
+        stopPropagation: vi.fn(),
+        stopImmediatePropagation: vi.fn(),
+      };
+      entry?.handler(ev);
+      return ev;
+    };
+
+    try {
+      const onSave = vi.fn();
+      const existing = makeItem({ id: PARENT_ID, title: "快捷键测试任务", body: "原始内容" });
+      const r = await mountNode(createElement(EditorForm, {
+        theme,
+        hostId: "srv-audit",
+        editor: editorFor(existing),
+        busy: false,
+        compact: false,
+        error: null,
+        changedElsewhere: false,
+        pools,
+        repos: [{ id: "prj_git", name: "核心仓库" }],
+        onCancel: vi.fn(),
+        onSave,
+        onCopyDraft: vi.fn(),
+        onLoadLatest: vi.fn(),
+      }));
+
+      expect(listeners.filter(item => item.type === "keydown")).toHaveLength(1);
+      const bodyInput = r.root.find(node => is(node, "TextInput") && node.props.accessibilityLabel === "正文");
+      await act(async () => { bodyInput.props.onChangeText("快捷键保存的新内容"); });
+
+      const metaEv = fireShortcut({ metaKey: true, key: "Enter" });
+      expect(metaEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenLastCalledWith(expect.objectContaining({ body: "快捷键保存的新内容" }));
+
+      const ctrlEv = fireShortcut({ ctrlKey: true, key: "Enter" });
+      expect(ctrlEv.preventDefault).toHaveBeenCalledTimes(1);
+      expect(onSave).toHaveBeenCalledTimes(2);
+
+      // Unmount detaches the keydown listener completely.
+      await act(async () => { r.unmount(); });
+      expect(listeners.filter(item => item.type === "keydown")).toHaveLength(0);
+
+      // When changedElsewhere is true, Cmd+Enter must NOT invoke onSave.
+      const blockedSave = vi.fn();
+      const blocked = await mountNode(createElement(EditorForm, {
+        theme,
+        hostId: "srv-audit",
+        editor: editorFor(existing),
+        busy: false,
+        compact: false,
+        error: null,
+        changedElsewhere: true,
+        pools,
+        repos: [{ id: "prj_git", name: "核心仓库" }],
+        onCancel: vi.fn(),
+        onSave: blockedSave,
+        onCopyDraft: vi.fn(),
+        onLoadLatest: vi.fn(),
+      }));
+      fireShortcut({ metaKey: true, key: "Enter" });
+      expect(blockedSave).not.toHaveBeenCalled();
+      await act(async () => { blocked.unmount(); });
+      expect(listeners.filter(item => item.type === "keydown")).toHaveLength(0);
+    } finally {
+      resetKeyScopes();
+      if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = savedWindow;
+      if (savedDocument === undefined) delete (globalThis as Record<string, unknown>).document;
+      else (globalThis as Record<string, unknown>).document = savedDocument;
+    }
+  });
+
+  it("removes duplicate detail-set-parent header button from BoardOverlays while keeping detail-root-reparent", async () => {
+    const { root } = await mountBoard(false);
+    await press(root, "支付改造主任务");
+    await advance(0);
+
+    expect(root.findAll(node => String(node.type) === "Pressable" && node.props.testID === "detail-set-parent")).toHaveLength(0);
+    expect(root.findAll(node => String(node.type) === "Pressable" && node.props.testID === "detail-root-reparent")).toHaveLength(1);
   });
 });
 

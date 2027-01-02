@@ -51,6 +51,8 @@ vi.mock("@getpaseo/plugin/client/ui", async () => {
 });
 
 const { NotesSurface, compareItems } = await import("../client/board");
+const { QuickManager } = await import("../client/quick-ui");
+const { PromptPicker } = await import("../client/composer");
 const { clearWorkbenchStoreCache } = await import("../client/workbench-state");
 const { WideSheet } = await import("../client/wide-sheet");
 const { writePref } = await import("../client/prefs");
@@ -1279,5 +1281,130 @@ describe("Notion multi-view workbench", () => {
     expect(writes()[0]!.input.operation).toMatchObject({ type: "update", id: itemId, fields: { status: "done" } });
     expect(host.toasts).toContain("已移到已完成");
     expect(host.toasts.some(msg => msg.includes("关联会话已归档"))).toBe(false);
+  });
+
+  it("forwards j/k keyboard focus in the designs view to render visible focus highlight on DesignGallery cards", async () => {
+    const listeners: Array<{ type: string; handler: (event: Record<string, unknown>) => void }> = [];
+    const savedWindow = (globalThis as Record<string, unknown>).window;
+    (globalThis as Record<string, unknown>).window = {
+      addEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => { listeners.push({ type, handler }); },
+      removeEventListener: (type: string, handler: (event: Record<string, unknown>) => void) => {
+        const idx = listeners.findIndex(item => item.type === type && item.handler === handler);
+        if (idx >= 0) listeners.splice(idx, 1);
+      },
+    };
+    host.handlers.set("project-notes.design-library.list", async () => ({
+      designs: [
+        { key: "note-1", slug: "alpha", title: "首版设计", commit: "", createdAt: "2026-12-20T00:00:00.000Z", updatedAt: "2026-12-20T00:00:00.000Z", archived: false, live: true, artboards: [], artboardRefs: [], poolId: "prj_git" },
+        { key: "note-2", slug: "beta", title: "次版设计", commit: "", createdAt: "2026-12-19T00:00:00.000Z", updatedAt: "2026-12-19T00:00:00.000Z", archived: false, live: true, artboards: [], artboardRefs: [], poolId: "prj_git" },
+      ],
+      attachedReports: [],
+    }));
+    host.handlers.set("project-notes.report.list", async () => ({ exports: [], shareConfig: { mode: "lan" }, hostCandidates: [] }));
+    try {
+      const root = await mount();
+      await layoutRootTo(root, 1200);
+      await press(root, "设计");
+      await advance(0);
+      const keydown = () => listeners.find(item => item.type === "keydown")!.handler;
+      const keyEvent = (key: string) => ({ key, target: { tagName: "DIV", isContentEditable: false, closest: () => null }, preventDefault: vi.fn() });
+
+      await act(async () => keydown()(keyEvent("j")));
+      expect(root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-1-alpha")).toHaveLength(1);
+      expect(root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-2-beta")).toHaveLength(0);
+
+      await act(async () => keydown()(keyEvent("j")));
+      expect(root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-1-alpha")).toHaveLength(0);
+      expect(root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-2-beta")).toHaveLength(1);
+
+      await act(async () => keydown()(keyEvent("k")));
+      expect(root.findAll(node => is(node, "View") && node.props.testID === "design-card-focus-note-1-alpha")).toHaveLength(1);
+    } finally {
+      await act(async () => renderer?.unmount());
+      if (savedWindow === undefined) delete (globalThis as Record<string, unknown>).window;
+      else (globalThis as Record<string, unknown>).window = savedWindow;
+    }
+  });
+});
+
+describe("QuickManager and PromptPicker UX polish", () => {
+  it("labels QuickManager removal truthfully as 移出一键发送 with a neutral X button instead of a danger trash icon", async () => {
+    const onRemove = vi.fn();
+    const promptId = "11111111-1111-4111-8111-111111111100";
+    const entry = { projectId: "prj_git", itemId: promptId, label: "代码审查", template: false, hidden: false, revision: 1 };
+    const storePrompt = { id: promptId, title: "代码审查", body: "检查边界", tags: [], pinned: false, revision: 1, createdAt: now, updatedAt: now, deletedAt: null };
+    const client = new QueryClient();
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client }, createElement(QuickManager, {
+        theme, open: true, onClose: vi.fn(), entries: [entry], prompts: [storePrompt], busy: false, error: null, onMove: vi.fn(), onRemove,
+      })));
+    });
+    await advance(0);
+    const root = renderer.root;
+    expect(texts(root)).toContain("移出一键发送");
+    expect(texts(root)).not.toContain("移入回收站");
+    const removeBtn = pressables(root, "删除「代码审查」")[0]!;
+    const icons = removeBtn.findAll(node => is(node, "Icon")).map(node => node.props.name);
+    expect(icons).toContain("X");
+    expect(icons).not.toContain("Trash2");
+    await act(async () => { removeBtn.props.onPress(); });
+    expect(onRemove).toHaveBeenCalledWith(entry);
+  });
+
+  it("centers fullscreen PromptPicker and provides horizontal #tag quick-filter chips plus clickable card tag badges", async () => {
+    const pArchId = "11111111-1111-4111-8111-111111111101";
+    const pTestId = "22222222-2222-4222-8222-222222222202";
+    const pSecId = "33333333-3333-4333-8333-333333333303";
+    host.handlers.set("project-notes.prompts.read", async () => ({
+      version: 1,
+      revision: 1,
+      prompts: [
+        { id: pArchId, title: "架构评审", body: "审阅架构边界", tags: ["架构", "评审"], pinned: true, revision: 1, createdAt: now, updatedAt: now, deletedAt: null },
+        { id: pTestId, title: "单测补充", body: "补齐边界单测", tags: ["测试"], pinned: false, revision: 1, createdAt: now, updatedAt: now, deletedAt: null },
+        { id: pSecId, title: "安全自查", body: "排查越权风险", tags: ["评审", "安全"], pinned: false, revision: 1, createdAt: now, updatedAt: now, deletedAt: null },
+      ],
+    }));
+    host.handlers.set("project-notes.deferred.list", async () => []);
+    host.handlers.set("settings.quick-prompts.read", async () => ({ status: "ready", revision: "q-1", values: { prompts: [] } }));
+    const client = new QueryClient();
+    await act(async () => {
+      renderer = create(createElement(QueryClientProvider, { client }, createElement(PromptPicker, {
+        theme, host: { id: "srv-prompts-ux", label: "测试主机" }, layout: { compact: false, platform: "web" }, presentation: "screen", manageable: true,
+      } as never)));
+    });
+    await advance(0);
+    const root = renderer.root;
+
+    // 1. Fullscreen container centers cleanly on wide screens.
+    const picker = root.find(node => is(node, "View") && node.props.testID === "prompt-picker");
+    expect(picker.props.style).toMatchObject({ width: "100%", alignSelf: "center" });
+
+    // 2. Horizontal #tag quick-filter bar renders deduplicated sorted tags with 全部标签 reset.
+    const tagBar = root.find(node => is(node, "ScrollView") && node.props.testID === "prompt-tag-filter-bar");
+    expect(tagBar.props.horizontal).toBe(true);
+    const allChip = root.find(node => is(node, "Pressable") && node.props.testID === "prompt-tag-filter-all");
+    expect(allChip.props.accessibilityLabel).toBe("全部标签");
+    expect(allChip.props.accessibilityState).toMatchObject({ selected: true });
+    expect(texts(tagBar)).toEqual(["全部标签", "#安全", "#测试", "#架构", "#评审"]);
+
+    // 3. Clicking a #tag chip filters the list and 全部标签 resets it.
+    await act(async () => { root.find(node => is(node, "Pressable") && node.props.testID === "prompt-tag-filter-评审").props.onPress(); });
+    expect(texts(root)).toContain("架构评审");
+    expect(texts(root)).toContain("安全自查");
+    expect(texts(root)).not.toContain("单测补充");
+    await act(async () => { allChip.props.onPress(); });
+    expect(texts(root)).toContain("单测补充");
+
+    // 4. Clicking a #tag badge directly on a prompt card toggles the tag filter without opening preview mode.
+    await act(async () => { root.find(node => is(node, "Pressable") && node.props.testID === `prompt-card-tag-${pTestId}-测试`).props.onPress(); });
+    expect(texts(root)).toContain("单测补充");
+    expect(texts(root)).not.toContain("架构评审");
+    expect(pressables(root, "重新选择")).toHaveLength(0);
+    expect(root.find(node => is(node, "Pressable") && node.props.testID === "prompt-tag-filter-测试").props.accessibilityState).toMatchObject({ selected: true });
+
+    // Clicking the active card tag badge again clears the filter back to all prompts.
+    await act(async () => { root.find(node => is(node, "Pressable") && node.props.testID === `prompt-card-tag-${pTestId}-测试`).props.onPress(); });
+    expect(texts(root)).toContain("架构评审");
+    expect(texts(root)).toContain("单测补充");
   });
 });

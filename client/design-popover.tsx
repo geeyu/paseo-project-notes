@@ -18,7 +18,7 @@ import { promptEnvironmentRpc } from "../shared/enhance";
 import { launchOptionsRpc } from "../shared/launch";
 import { undoTaskTransitionRpc } from "../shared/reconcile";
 import { readTaxonomyRpc, type Pool } from "../shared/taxonomy";
-import { ancestorChain, collectDescendantIds } from "../shared/tree";
+import { ancestorChain, collectDescendantIds, computeDemoteParent, computePromoteParent } from "../shared/tree";
 import { repoOptionsOf } from "./board-selectors";
 import { type MediaImage } from "./media";
 import { DesignCanvasView } from "./design-canvas-view";
@@ -308,6 +308,7 @@ export type TaskDialogProps = PluginHostProps & {
   itemId: string; initialEdit?: boolean; currentAgentId?: string | null;
   openScreen?(input: PluginOpenScreenInput): void; onTaskUpdated?(item: BoardItem): void; onClose?(): void;
   onSelectTask?(itemId: string): void; onOpenDesign?(design: { key: string; slug: string; title: string }): void;
+  onOpenReport?(reportId: string, slug?: string | null, designKey?: string | null): void;
   openAgent?(agentId: string): void; pools?: readonly Pool[]; repos?: readonly { id: string; name: string }[];
   allItems?: readonly BoardItem[]; renderEditor?(ctx: TaskDialogInlineEditorContext): ReactNode;
   wsLayout?: PluginWorkspaceLayout | null; workspaceProjectId?: string | null; rpc?: CallRpc;
@@ -357,7 +358,7 @@ function TaskDialogWithHostRpc(props: TaskDialogProps) {
 
 function TaskDialogBody({
   theme, host, layout, itemId, initialEdit = false, currentAgentId, openScreen, openAgent, onTaskUpdated, onClose,
-  onSelectTask, onOpenDesign, pools: propPools, repos: propRepos, allItems: propAllItems, renderEditor,
+  onSelectTask, onOpenDesign, onOpenReport, pools: propPools, repos: propRepos, allItems: propAllItems, renderEditor,
   wsLayout = null, workspaceProjectId: _workspaceProjectId, rpc, callRpc,
 }: TaskDialogProps & { callRpc: CallRpc }) {
   useI18n({ full: true });
@@ -458,20 +459,30 @@ function TaskDialogBody({
   });
   const reparentDashQuery = useQuery({
     queryKey: ["project-notes", "dialog-reparent-items", hostId],
-    enabled: propAllItems === undefined && reparentOpen,
+    enabled: propAllItems === undefined && (reparentOpen || editing),
     queryFn: async () => {
       try {
-        const res = await callRpc(readDashboardRpc, {});
+        const res = await callRpc(readDashboardRpc, { projection: "summary", includeTrash: false });
         if (!res || ("unchanged" in res && res.unchanged)) return [] as BoardItem[];
         return (res.boards ?? []).flatMap(b => b?.items ?? []).filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null);
       } catch { return [] as BoardItem[]; }
     },
     staleTime: 15_000, refetchOnWindowFocus: false, retry: false,
   });
-  const reparentItems = useMemo<readonly BoardItem[]>(
-    () => (propAllItems ? propAllItems.filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null) : reparentDashQuery.data ?? []),
-    [propAllItems, reparentDashQuery.data],
-  );
+  const reparentItems = useMemo<readonly BoardItem[]>(() => {
+    const source = propAllItems ?? reparentDashQuery.data ?? [];
+    const live = source.filter((e): e is BoardItem => Boolean(e) && e.deletedAt === null);
+    if (live.length > 0) return live;
+    const seen = new Set<string>();
+    const fallback: BoardItem[] = [];
+    for (const candidate of [...ancestors, ...(item ? [item] : []), ...descendants]) {
+      if (candidate && candidate.deletedAt === null && !seen.has(candidate.id)) {
+        seen.add(candidate.id);
+        fallback.push(candidate);
+      }
+    }
+    return fallback;
+  }, [propAllItems, reparentDashQuery.data, ancestors, item, descendants]);
   const effectivePools = propPools ?? taxonomyQuery.data?.pools ?? [];
   const effectiveRepos = useMemo(() => propRepos ?? repoOptionsOf(projectsQuery.data?.projects ?? []), [propRepos, projectsQuery.data?.projects]);
   const resolvedPoolName = useMemo(() => {
@@ -581,6 +592,52 @@ function TaskDialogBody({
     }
   };
 
+  const handleReparentSubtask = async (subtask: BoardItem, nextParentId: string | null, toastKey: "treeView.promotedToast" | "treeView.demotedToast") => {
+    if (!item || busy || trashed) return;
+    const prevDescendants = descendants;
+    const nowIso = new Date().toISOString();
+    const optimistic: BoardItem = { ...subtask, parentId: nextParentId, updatedAt: nowIso };
+    const applyDescendants = (updatedSub: BoardItem) => patchTaskContext(activeItemId, prev => {
+      const mapped = (prev.descendants ?? []).map(e => (e.id === subtask.id ? updatedSub : e));
+      const stillUnderRoot = collectDescendantIds([item, ...mapped], activeItemId);
+      return { ...prev, descendants: mapped.filter(e => stillUnderRoot.has(e.id)) };
+    });
+    applyDescendants(optimistic);
+    setActionError(null);
+    try {
+      const res = await writeItemOp({
+        projectId: subtask.projectId,
+        queueKey: subtask.id,
+        requestPrefix: "dialog-subtask-reparent",
+        operation: { type: "update", id: subtask.id, expectedRevision: subtask.revision, fields: { parentId: nextParentId } },
+        optimisticPatch: { itemId: subtask.id, projectId: subtask.projectId, fields: { parentId: nextParentId } },
+        invalidate: { itemId: subtask.id, includeDashboard: true },
+      });
+      if (!mountedRef.current || !res) return;
+      applyDescendants(res.item ?? { ...optimistic, revision: subtask.revision + 1 });
+      void invalidateProjectNotesQueries(queryClient, hostId, { itemId: activeItemId });
+      invalidateAncestorTaskContexts([subtask.parentId, nextParentId]);
+      toast?.show?.(t(toastKey), { variant: "success" });
+    } catch (failure) {
+      patchTaskContext(activeItemId, prev => ({ ...prev, descendants: prevDescendants }));
+      if (mountedRef.current) setActionError(errorMessage(failure, t("board.operationFailed")));
+    }
+  };
+
+  const handlePromoteSubtask = (subtask: BoardItem) => {
+    if (!item || busy || trashed) return;
+    const nextParentId = computePromoteParent([...ancestors, item, ...descendants], subtask.id);
+    if (nextParentId === undefined) return;
+    void handleReparentSubtask(subtask, nextParentId, "treeView.promotedToast");
+  };
+
+  const handleDemoteSubtask = (subtask: BoardItem, orderedSiblingIds: readonly string[]) => {
+    if (!item || busy || trashed) return;
+    const nextParentId = computeDemoteParent([...ancestors, item, ...descendants], subtask.id, { orderedSiblingIds });
+    if (!nextParentId) return;
+    void handleReparentSubtask(subtask, nextParentId, "treeView.demotedToast");
+  };
+
   const handleQuickCreateSubtask = async (title: string) => {
     if (!item || trashed) return;
     const nowIso = new Date().toISOString();
@@ -681,7 +738,7 @@ function TaskDialogBody({
         }) : (
           <UnifiedTaskInlineEditor
             theme={theme} hostId={hostId} compact={singleLayer} item={item} ancestors={ancestors}
-            pools={effectivePools} repos={effectiveRepos} allItems={propAllItems} callRpc={callRpc} rpc={rpc}
+            pools={effectivePools} repos={effectiveRepos} allItems={reparentItems} callRpc={callRpc} rpc={rpc}
             submitTestID="task-dialog-edit-save" onBusyChange={setEditBusy} onNestedOpenChange={setEditorNestedOpen}
             onCancel={() => { setEditorNestedOpen(false); setEditing(false); }} onSaved={handleInlineSaved}
           />
@@ -695,7 +752,6 @@ function TaskDialogBody({
             canMove={canMovePool} metaTestID="task-dialog-meta" bordered showTrashedBanner={trashed}
             onSelectAncestor={navigateToTask} onChangeStatus={!trashed ? onPressStatus : undefined}
             onOpenMove={canMovePool ? () => setMoveOpen(true) : undefined}
-            onOpenReparent={!trashed && isWorkNode && ancestors.length > 0 ? () => setReparentOpen(true) : undefined}
             onUndoAutoTransition={!trashed ? () => { void handleUndoAutoTransition(); } : undefined}
           />
 
@@ -726,6 +782,8 @@ function TaskDialogBody({
             onSelectSubtask={sub => navigateToTask(sub.id)}
             onToggleStatus={!trashed ? (sub, nextStatus) => { void handleToggleSubtaskStatus(sub, nextStatus); } : undefined}
             onQuickCreateSubtask={!trashed ? handleQuickCreateSubtask : undefined}
+            onPromote={!trashed ? handlePromoteSubtask : undefined}
+            onDemote={!trashed ? handleDemoteSubtask : undefined}
           />
 
           {/* 4. Linked Designs */}
@@ -753,6 +811,23 @@ function TaskDialogBody({
                   if (onOpenDesign) onOpenDesign(target);
                   else openDesignDialog(item.id, currentAgentId ?? undefined, { slug: target.slug, key: target.key });
                 }}
+                onOpenReport={onOpenReport
+                  ? onOpenReport
+                  : openScreen
+                    ? (reportId, slug, designKey) => {
+                        closeDialog();
+                        openScreen({
+                          screenId: "notes",
+                          params: {
+                            view: "design",
+                            itemId: item.id,
+                            reportId,
+                            ...(slug ? { slug } : {}),
+                            ...(designKey && slug ? { design: `${designKey}/${slug}` } : {}),
+                          },
+                        });
+                      }
+                    : undefined}
                 onUnlinkDesign={design => {
                   if (design.key && design.slug) {
                     void handleUnlinkDesign({ key: design.key, slug: design.slug, title: design.title ?? "" });

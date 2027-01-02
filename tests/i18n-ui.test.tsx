@@ -244,4 +244,35 @@ describe("English views", () => {
     expect(host.toasts).toContain("Moved to Done");
     expect(host.toasts.some(msg => msg.toLowerCase().includes("archived"))).toBe(false);
   });
+
+  it("synchronizes quick.delete, composer.allTags, boot subtask hints, and cockpit spinoff partial-fail keys across zh-CN/en", async () => {
+    const enCat = BUILTIN_CATALOGS.en[0]!;
+    const zhCat = BUILTIN_CATALOGS["zh-CN"][0]!;
+    const pairs: Array<[string, string, string]> = [
+      ["quick.delete", "移出一键发送", "Remove from one-tap"],
+      ["composer.allTags", "全部标签", "All tags"],
+      ["boot.subtaskParentHint", "父级：{{title}}", "Parent: {{title}}"],
+      ["boot.subtaskSwitchHint", "切换任务", "Switch task"],
+      ["cockpit.spinoffDesignLinkPartialFail", "任务已创建，但部分关联设计稿同步失败", "Task created, but some linked designs failed to sync"],
+    ];
+    for (const [id, expectedZh, expectedEn] of pairs) {
+      expect(lookup(zhCat, id)).toBe(expectedZh);
+      expect(lookup(enCat, id)).toBe(expectedEn);
+      expect(expectedEn).not.toMatch(/[一-鿿]/);
+    }
+    expect(BOOT_RESOURCES.en.boot.subtaskParentHint).toBe("Parent: {{title}}");
+    expect(BOOT_RESOURCES["zh-CN"].boot.subtaskParentHint).toBe("父级：{{title}}");
+    expect(BOOT_RESOURCES.en.boot.subtaskSwitchHint).toBe("Switch task");
+    expect(BOOT_RESOURCES["zh-CN"].boot.subtaskSwitchHint).toBe("切换任务");
+
+    // PromptPicker renders the localized English "All tags" chip when prompts carry tags.
+    host.handlers.set("project-notes.composer.search", async () => ({
+      items: [{ ...prompt, tags: ["review"] }],
+      unavailable: 0,
+      truncated: false,
+    }));
+    await mount(createElement(PromptPicker, { ...props, host: { id: "i18n-tags-host", label: "English host" } }));
+    expect(texts()).toContain("All tags");
+    expect(texts()).toContain("#review");
+  });
 });

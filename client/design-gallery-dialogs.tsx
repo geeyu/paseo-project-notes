@@ -20,8 +20,8 @@ import { agentDisplayName, agentMetaLine } from "./agent-picker";
 import { DesignCanvasView } from "./design-canvas-view";
 import { formatDesignVersionStats } from "./design-gallery";
 import { OverlayModalShell } from "./design-modal-shell";
-import { isWeb } from "./platform/capabilities";
-import type { ZIndexLayer } from "./platform/overlay-portal";
+import { isIos, isWeb } from "./platform/capabilities";
+import { keyboardAvoidingComponent, useInsideNativeOverlayBoundary, type ZIndexLayer } from "./platform/overlay-portal";
 import { invalidateProjectNotesQueries, queryKeys } from "./queries/keys";
 import type { DesignFocusRequest } from "./board-controller";
 
@@ -103,6 +103,8 @@ export function DesignCardMenu(props: DesignCardMenuProps) {
 function DesignCardMenuContent({ theme, hostId = "default", design, initialStep = "menu", pools, tasks, poolNameOf, onClose, onOpenCanvas, onExport }: Omit<DesignCardMenuProps, "design"> & { design: DesignLibraryEntryView }) {
   const { colors } = theme;
   const resolvedHostId = hostId || "default";
+  const { width } = useWindowDimensions();
+  const compact = width > 0 && width < 560;
   const toast = useToast();
   const queryClient = useQueryClient();
   const updateMeta = useRpc(designLibraryUpdateMetaRpc);
@@ -441,7 +443,7 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
         {option("pool:none", t("designGallery.unassigned"), design.poolId === null || design.poolId === undefined, () => void runMeta({ poolId: null }, "designGallery.metaUpdated"), undefined, <Icon name="Inbox" size={14} color={colors.foregroundMuted} />)}
         {pools.map(pool => option(`pool:${pool.id}`, pool.name, design.poolId === pool.id, () => void runMeta({ poolId: pool.id }, "designGallery.metaUpdated"), undefined, <ProjectMark theme={theme} name={pool.name} size={16} />))}
       </View> : null}
-      {step === "task" ? <View style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
+      {step === "task" ? <View testID="design-card-task-step" style={{ paddingHorizontal: space.md, paddingBottom: space.sm, gap: space.xs }}>
         {sortTasks.length > 5 ? (
           <SearchField theme={theme} value={taskSearch} onChangeText={setTaskSearch} grow={false} />
         ) : null}
@@ -450,19 +452,37 @@ function DesignCardMenuContent({ theme, hostId = "default", design, initialStep 
             {t("vNext.designLinksMultiHint", { count: selectedTaskIds.length })}
           </Text>
         ) : null}
-        {option("task:none", t("designGallery.noTask"), selectedTaskIds.length === 0, () => setSelectedTaskIds([]), undefined, <Icon name={selectedTaskIds.length === 0 ? "CheckSquare" : "Square"} size={14} color={selectedTaskIds.length === 0 ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />)}
-        {filteredTasks.map(task => {
-          const picked = selectedTaskIds.includes(task.id);
-          return option(
-            `task:${task.id}`,
-            task.title,
-            picked,
-            () => toggleSelectedTask(task.id),
-            undefined,
-            <Icon name={picked ? "CheckSquare" : "Square"} size={14} color={picked ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />,
-          );
-        })}
-        <View style={{ flexDirection: "row", gap: space.sm, paddingTop: space.sm }}>
+        <ScrollView
+          testID="design-card-task-list"
+          nestedScrollEnabled
+          keyboardShouldPersistTaps="handled"
+          style={{ maxHeight: compact ? 300 : 340 }}
+          contentContainerStyle={{ gap: space.xs, paddingBottom: space.xs }}
+        >
+          {option("task:none", t("designGallery.noTask"), selectedTaskIds.length === 0, () => setSelectedTaskIds([]), undefined, <Icon name={selectedTaskIds.length === 0 ? "CheckSquare" : "Square"} size={14} color={selectedTaskIds.length === 0 ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />)}
+          {filteredTasks.map(task => {
+            const picked = selectedTaskIds.includes(task.id);
+            return option(
+              `task:${task.id}`,
+              task.title,
+              picked,
+              () => toggleSelectedTask(task.id),
+              undefined,
+              <Icon name={picked ? "CheckSquare" : "Square"} size={14} color={picked ? toneColor(theme, "accent", "mark") : colors.foregroundMuted} />,
+            );
+          })}
+        </ScrollView>
+        <View
+          testID="design-card-task-footer"
+          style={{
+            flexDirection: "row",
+            gap: space.sm,
+            paddingTop: space.sm,
+            marginTop: space.xs,
+            borderTopWidth: hairline,
+            borderTopColor: colors.border,
+          }}
+        >
           <Button theme={theme} label={t("designLibrary.cancel")} grow disabled={busy} onPress={() => setStep("menu")} />
           <Button
             theme={theme}
@@ -518,6 +538,11 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   const resolvedHostId = hostId || "default";
   const { width } = useWindowDimensions();
   const isCompact = compact ?? (width > 0 && width < 560);
+  const insideNativeOverlayBoundary = useInsideNativeOverlayBoundary();
+  const KAV = isIos() ? keyboardAvoidingComponent() : View;
+  const kavProps = KAV !== View
+    ? { behavior: !insideNativeOverlayBoundary ? ("padding" as const) : undefined }
+    : {};
   const toast = useToast();
   const queryClient = useQueryClient();
   const startDesign = useRpc(designLibraryStartDesignRpc);
@@ -638,6 +663,27 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
   }, [manualTaskIds, sortTasks]);
   const toggleManualTask = (taskId: string) => {
     setManualTaskIds(prev => (prev.includes(taskId) ? prev.filter(id => id !== taskId) : [...prev, taskId]));
+  };
+  const switchCreateMode = (nextMode: "manual" | "ai") => {
+    setError(null);
+    if (nextMode === createMode) return;
+    setTaskPickerOpen(false);
+    setManualTaskPickerOpen(false);
+    if (nextMode === "ai") {
+      setNoteId(manualTaskIds[0] ?? null);
+      if (!brief.trim() && manualTitle.trim()) {
+        setBrief(manualTitle.trim());
+      }
+    } else {
+      if (noteId) {
+        setManualTaskIds(prev => (prev.includes(noteId) ? prev : [noteId, ...prev]));
+      }
+      const trimmedBrief = brief.trim();
+      if (!manualTitle.trim() && trimmedBrief && trimmedBrief.length <= 80 && !trimmedBrief.includes("\n")) {
+        setManualTitle(trimmedBrief);
+      }
+    }
+    setCreateMode(nextMode);
   };
   const submitManual = async () => {
     const cleanTitle = manualTitle.trim();
@@ -881,7 +927,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
       dismissible={!busy}
       contentContainerStyle={{ padding: 0, gap: 0 }}
     >
-      <View style={{ flex: 1, minHeight: 0 }}>
+      <KAV {...kavProps} style={{ flex: 1, minHeight: 0 }}>
         {/* Single vertical ScrollView for the entire form; task & agent pickers expand inline to prevent nested-scroll jank. */}
         <ScrollView style={{ flex: 1, minHeight: 0 }} keyboardShouldPersistTaps="handled" contentContainerStyle={{ padding: space.lg, gap: space.md, paddingBottom: space.lg }}>
           <View
@@ -909,7 +955,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
                   accessibilityLabel={seg.label}
                   accessibilityState={{ selected }}
                   disabled={busy}
-                  onPress={() => { setError(null); setCreateMode(seg.id); }}
+                  onPress={() => switchCreateMode(seg.id)}
                   style={state => {
                     const { pressed, hovered } = hoverable(state);
                     return {
@@ -938,6 +984,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
           {error ? <Banner theme={theme} tone="danger" message={error} /> : null}
           {createMode === "manual" ? <>
             <TextField
+              key="manual-title"
               theme={theme}
               label={t("vNext.manualTitleLabel")}
               value={manualTitle}
@@ -1025,7 +1072,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
               </View> : null}
             </View>
           </> : <>
-            <TextField theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
+            <TextField key="ai-brief" theme={theme} label={t("designGallery.briefLabel")} value={brief} onChangeText={setBrief} placeholder={t("designGallery.briefPlaceholder")} multiline minHeight={96} autoFocus />
             {isCompact ? <>
               {projectSection}
               <Pressable
@@ -1077,7 +1124,7 @@ function NewDesignDialogContent({ theme, hostId = "default", open, compact, init
             onPress={() => void submit()}
           />
         </View>
-      </View>
+      </KAV>
     </AdaptiveModal>
   );
 }

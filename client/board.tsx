@@ -638,6 +638,7 @@ function BoardContent({ theme }: { theme: PluginTheme }) {
         loading={designLibrary.isPending}
         error={designLibrary.isError ? errorText(designLibrary.error) : null}
         sharingKey={sharingDesignKey}
+        focusedDesignKey={keyboardFocusKey}
         onRetry={handleRetryDesignLibrary}
         poolNameOf={designPoolName}
         onOpen={openDesignEntry}

@@ -14,6 +14,7 @@ import {
 } from "../shared/board";
 import { bindWorkspaceRpc, NO_REPO_ID, orchestrateRpc } from "../shared/launch";
 import { sanitizeDesignLabel } from "../shared/display-labels";
+import { designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import type { SpaceInboxTask } from "../shared/space-checklist";
 import type { Pool } from "../shared/taxonomy";
 import { t } from "../shared/text";
@@ -33,6 +34,25 @@ import {
 import { getPluginQueryClient, invalidateProjectNotesQueries, queryKeys, usePluginQueryClient } from "./queries/keys";
 
 type WorkType = NonNullable<NoteFields["workType"]>;
+
+interface ParsedDesignRef {
+  normalized: string;
+  key: string | null;
+  slug: string;
+}
+
+function parseSpinoffDesignRef(raw: string): ParsedDesignRef | null {
+  const cleaned = raw.trim().replace(/^design:/i, "").trim();
+  if (!cleaned) return null;
+  const slash = cleaned.indexOf("/");
+  if (slash > 0 && slash < cleaned.length - 1) {
+    const key = cleaned.slice(0, slash).trim();
+    const slug = cleaned.slice(slash + 1).trim();
+    if (!key || !slug) return null;
+    return { normalized: `${key}/${slug}`, key, slug };
+  }
+  return { normalized: cleaned, key: null, slug: cleaned };
+}
 
 export interface TaskCreateDraft {
   title?: string;
@@ -171,6 +191,8 @@ export function TaskCreateSheet({
   const writeBoard = useRpc(writeBoardRpc);
   const bindWorkspace = useRpc(bindWorkspaceRpc);
   const orchestrate = useRpc(orchestrateRpc);
+  const listDesigns = useRpc(designLibraryListRpc);
+  const updateDesignMeta = useRpc(designLibraryUpdateMetaRpc);
   const toast = useToast();
 
   const [busy, setBusy] = useState(false);
@@ -211,10 +233,80 @@ export function TaskCreateSheet({
     projectlessSpace,
   });
 
+  const linkSpinoffDesigns = async (itemId: string): Promise<{ linkedCount: number; failedCount: number }> => {
+    if (mode !== "spinoff") return { linkedCount: 0, failedCount: 0 };
+    const seenRefs = new Set<string>();
+    const refs: ParsedDesignRef[] = [];
+    for (const raw of initialDraft?.sourceDesignRefs ?? []) {
+      const parsed = parseSpinoffDesignRef(raw);
+      if (!parsed || seenRefs.has(parsed.normalized)) continue;
+      seenRefs.add(parsed.normalized);
+      refs.push(parsed);
+    }
+    if (refs.length === 0) return { linkedCount: 0, failedCount: 0 };
+
+    let designs: Awaited<ReturnType<typeof listDesigns>>["designs"] = [];
+    try {
+      const listed = await listDesigns({});
+      designs = listed?.designs ?? [];
+    } catch {
+      return { linkedCount: 0, failedCount: refs.length };
+    }
+
+    const updatedKeys = new Set<string>();
+    let linkedCount = 0;
+    let failedCount = 0;
+    for (const ref of refs) {
+      const matched = ref.key
+        ? designs.find(entry => entry.key === ref.key && entry.slug === ref.slug)
+        : designs.find(entry => entry.slug === ref.slug);
+      if (!matched) {
+        failedCount += 1;
+        continue;
+      }
+      const canonicalKey = `${matched.key}/${matched.slug}`;
+      if (updatedKeys.has(canonicalKey)) continue;
+      updatedKeys.add(canonicalKey);
+
+      const mergedIds = new Set<string>();
+      for (const existingId of matched.taskIds ?? []) {
+        if (typeof existingId === "string" && existingId.trim()) mergedIds.add(existingId.trim());
+      }
+      if (typeof matched.noteId === "string" && matched.noteId.trim()) {
+        mergedIds.add(matched.noteId.trim());
+      }
+      mergedIds.add(itemId);
+
+      try {
+        await updateDesignMeta({
+          key: matched.key,
+          slug: matched.slug,
+          taskIds: [...mergedIds],
+        });
+        linkedCount += 1;
+      } catch {
+        failedCount += 1;
+      }
+    }
+
+    if (linkedCount > 0) {
+      void invalidateProjectNotesQueries(queryClient, hostId, {
+        itemId,
+        includeDesigns: true,
+        includeTaskContext: true,
+        includeSpaceInbox: true,
+        includeDashboard: false,
+      });
+    }
+    return { linkedCount, failedCount };
+  };
+
   const ensureCreatedItem = async (fields: NoteFields, status: TaskStatus, prefix: string) => {
     const safeRepoId = sanitizeRepoId(fields.repoId);
     const resolvedParentId = fields.parentId ?? null;
     let createdItem = createdItemRef.current;
+    let designLinkedCount = 0;
+    let designLinkPartialFail = false;
     if (!createdItem) {
       const createFields: NoteFields = {
         ...fields,
@@ -239,12 +331,18 @@ export function TaskCreateSheet({
       if (!created) return null;
       createdItem = { itemId: created.itemId, projectId: targetProjectId };
       createdItemRef.current = createdItem;
+      const syncResult = await linkSpinoffDesigns(createdItem.itemId);
+      designLinkedCount = syncResult.linkedCount;
+      designLinkPartialFail = syncResult.failedCount > 0;
     }
-    return { createdItem, safeRepoId, resolvedParentId };
+    return { createdItem, safeRepoId, resolvedParentId, designLinkedCount, designLinkPartialFail };
   };
 
-  const invalidateAfterMutation = (itemId: string, parentId?: string | null) => {
-    void invalidateProjectNotesQueries(queryClient, hostId, { itemId });
+  const invalidateAfterMutation = (itemId: string, parentId?: string | null, includeDesigns = false) => {
+    void invalidateProjectNotesQueries(queryClient, hostId, {
+      itemId,
+      ...(includeDesigns ? { includeDesigns: true } : {}),
+    });
     const parentToInvalidate = parentId ?? (mode === "subtask" || mode === "spinoff" ? initialDraft?.parentId : null);
     if (parentToInvalidate) {
       void queryClient.invalidateQueries({ queryKey: queryKeys.taskContext(hostId, parentToInvalidate) });
@@ -297,7 +395,7 @@ export function TaskCreateSheet({
     try {
       const ensured = await ensureCreatedItem(fields, fields.status ?? initialDraft?.status ?? "todo", "create");
       if (!ensured || !mountedRef.current) return;
-      const { createdItem, resolvedParentId } = ensured;
+      const { createdItem, resolvedParentId, designLinkedCount, designLinkPartialFail } = ensured;
 
       const shouldBindCurrentSpace = (mode === "create" || mode === "subtask") && Boolean(workspaceId);
       let bindFailed = false;
@@ -315,8 +413,11 @@ export function TaskCreateSheet({
       }
 
       if (!mountedRef.current) return;
-      invalidateAfterMutation(createdItem.itemId, resolvedParentId);
-      if (mode === "spinoff") toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
+      invalidateAfterMutation(createdItem.itemId, resolvedParentId, designLinkedCount > 0);
+      if (mode === "spinoff") {
+        if (designLinkPartialFail) toast.show(t("cockpit.spinoffDesignLinkPartialFail"), { variant: "warning" });
+        else toast.show(t("cockpit.spinoffCreated"), { variant: "success" });
+      }
       else if (shouldBindCurrentSpace && bindFailed) toast.show(t("cockpit.taskCreatedBindFailed"), { variant: "warning" });
       else if (shouldBindCurrentSpace) toast.show(t("cockpit.taskCreatedAndBound"), { variant: "success" });
       else toast.show(t("cockpit.taskCreated"), { variant: "success" });
@@ -337,9 +438,12 @@ export function TaskCreateSheet({
     try {
       const ensured = await ensureCreatedItem(fields, "doing", "create-start");
       if (!ensured) return;
-      const { createdItem, safeRepoId, resolvedParentId } = ensured;
-      invalidateAfterMutation(createdItem.itemId, resolvedParentId);
+      const { createdItem, safeRepoId, resolvedParentId, designLinkedCount, designLinkPartialFail } = ensured;
+      invalidateAfterMutation(createdItem.itemId, resolvedParentId, designLinkedCount > 0);
       if (!mountedRef.current) return;
+      if (designLinkPartialFail) {
+        toast.show(t("cockpit.spinoffDesignLinkPartialFail"), { variant: "warning" });
+      }
 
       const receipt = await orchestrate({
         launchId: nextMutationRequestId("launch"),

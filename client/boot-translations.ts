@@ -146,6 +146,10 @@ export const BOOT_RESOURCES = {
       exitFullscreen: "Exit fullscreen",
       fullscreen: "Fullscreen",
     },
+    treeView: {
+      demotedToast: "Indented as subtask",
+      promotedToast: "Moved up one level",
+    },
     ui: {
       metaSeparator: "·",
       priority: "Important",
@@ -268,6 +272,10 @@ export const BOOT_RESOURCES = {
       close: "关闭", // i18n-ignore
       exitFullscreen: "退出全屏", // i18n-ignore
       fullscreen: "全屏", // i18n-ignore
+    },
+    treeView: {
+      demotedToast: "已降级为子任务", // i18n-ignore
+      promotedToast: "已升级一层", // i18n-ignore
     },
     ui: {
       metaSeparator: "·", // i18n-ignore

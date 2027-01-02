@@ -23,6 +23,7 @@ export const TYPE_LABEL = {
 export const TYPE_TONE = { requirement: "info", bug: "warning", chore: "neutral" } as const;
 export const TYPE_ICON = { requirement: "Sparkles", bug: "Bug", chore: "Wrench" } as const;
 export const FOOTER_HIT_SLOP = { top: 8, bottom: 8, left: 6, right: 6 };
+export const FOOTER_TIGHT_HIT_SLOP = { top: 6, bottom: 6, left: 2, right: 2 };
 
 /** A board item narrowed to what the footer shows; the active item is always kept, not just the latest launch. */
 export function chatNote(item: BoardItem): FooterNote {
@@ -80,7 +81,7 @@ export function DesignPill({ theme, label, compact, variant, onPress }: DesignPi
         accessibilityRole="button"
         accessibilityLabel={label}
         onPress={onPress}
-        hitSlop={FOOTER_HIT_SLOP}
+        hitSlop={FOOTER_TIGHT_HIT_SLOP}
         style={state => {
           const { pressed, hovered } = hoverable(state);
           return {
@@ -113,11 +114,11 @@ export function DesignPill({ theme, label, compact, variant, onPress }: DesignPi
     <Pressable
       accessibilityRole="button"
       accessibilityLabel={label}
-      hitSlop={FOOTER_HIT_SLOP}
+      hitSlop={FOOTER_TIGHT_HIT_SLOP}
       onPress={onPress}
       style={({ pressed }) => ({
         flexShrink: 0,
-        maxWidth: compact ? 132 : 200,
+        maxWidth: compact ? 104 : 132,
         flexDirection: "row",
         alignItems: "center",
         gap: space.xs,
@@ -133,7 +134,7 @@ export function DesignPill({ theme, label, compact, variant, onPress }: DesignPi
       <Icon name="Palette" size={iconSize.sm} color={accentMark} />
       <Text
         numberOfLines={isWeb() ? undefined : 1}
-        style={{ ...clampedPillLabel(compact ? 104 : 168), fontSize: fontSize.meta, fontWeight: "600", color: accentText }}
+        style={{ ...clampedPillLabel(compact ? 74 : 102), fontSize: fontSize.meta, fontWeight: "600", color: accentText }}
       >
         {label}
       </Text>

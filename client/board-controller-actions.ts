@@ -644,14 +644,16 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
   const stableDemote = useCallback((item: BoardItem, sibs?: readonly string[]) => { actions.demote?.(item, sibs); }, [actions]);
   const stableReparent = useCallback((item: BoardItem, nextParentId: string | null) => { actions.reparent?.(item, nextParentId); }, [actions]);
 
+  const latestFiling = useRef({ poolLabel, pools, defaultRepoFor });
+  latestFiling.current = { poolLabel, pools, defaultRepoFor };
   const filing = useCallback((item: BoardItem) => ({
-    poolName: poolLabel(item),
-    pools,
+    poolName: latestFiling.current.poolLabel(item),
+    pools: latestFiling.current.pools,
     onFiling: (nextPoolId: string | null) => {
-      const repoId = nextPoolId ? defaultRepoFor(nextPoolId) : null;
+      const repoId = nextPoolId ? latestFiling.current.defaultRepoFor(nextPoolId) : null;
       actions.update(item, { poolId: nextPoolId, ...(repoId ? { repoId } : {}) });
     },
-  }), [poolLabel, pools, defaultRepoFor, actions]);
+  }), [actions]);
 
   const updateItem = async (item: BoardItem, fields: Partial<NoteFields>): Promise<boolean> =>
     Boolean(await perform(
@@ -660,7 +662,9 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
       { key: itemKey(item), optimisticPatch: { itemId: item.id, projectId: item.projectId, fields } },
     ));
 
-  return {
+  // Ref-proxy + empty-deps memo keeps every returned handler and the aggregate object referentially stable across
+  // search keystrokes and single-item pending transitions, preventing cascading BoardActionsContext re-renders.
+  const latestHandlers = useRef({
     unbindWorkspaceFrom,
     bulkChange,
     requestBulkDone,
@@ -687,11 +691,77 @@ export function useBoardControllerActions({ env, rpc, data, overlay, ui }: UseBo
     startNote,
     startInboxItem,
     submitConfirmDone,
+    updateItem,
+  });
+  latestHandlers.current = {
+    unbindWorkspaceFrom,
+    bulkChange,
+    requestBulkDone,
+    bulkDelete,
+    moveSelected,
+    reparentItem,
+    promoteItem,
+    demoteItem,
+    quickCaptureInbox,
+    moveInboxToTodo,
+    attachInboxToParent,
+    changeItemPool,
+    undoAutoTransition,
+    dismissNeedsYou,
+    dismissAllNeedsYou,
+    openNeedsYou,
+    openInboxSpace,
+    instantStartSpace,
+    restoreVersion,
+    repairHistory,
+    confirmPurge,
+    actionPurge,
+    actionEmptyTrash,
+    startNote,
+    startInboxItem,
+    submitConfirmDone,
+    updateItem,
+  };
+
+  return useMemo(() => ({
+    unbindWorkspaceFrom: (launchId: string) => latestHandlers.current.unbindWorkspaceFrom(launchId),
+    bulkChange: (fields: (item: BoardItem) => Partial<NoteFields>, targets?: BoardItem[]) =>
+      latestHandlers.current.bulkChange(fields, targets),
+    requestBulkDone: () => latestHandlers.current.requestBulkDone(),
+    bulkDelete: () => latestHandlers.current.bulkDelete(),
+    moveSelected: (targetPoolId: string | null) => latestHandlers.current.moveSelected(targetPoolId),
+    reparentItem: (item: BoardItem, nextParentId: string | null) =>
+      latestHandlers.current.reparentItem(item, nextParentId),
+    promoteItem: (item: BoardItem) => latestHandlers.current.promoteItem(item),
+    demoteItem: (item: BoardItem, orderedSiblingIds?: readonly string[]) =>
+      latestHandlers.current.demoteItem(item, orderedSiblingIds),
+    quickCaptureInbox: (rawTitle: string) => latestHandlers.current.quickCaptureInbox(rawTitle),
+    moveInboxToTodo: (item: BoardItem) => latestHandlers.current.moveInboxToTodo(item),
+    attachInboxToParent: (item: BoardItem, nextParentId: string | null) =>
+      latestHandlers.current.attachInboxToParent(item, nextParentId),
+    changeItemPool: (item: BoardItem, targetPoolId: string | null) =>
+      latestHandlers.current.changeItemPool(item, targetPoolId),
+    undoAutoTransition: (item: BoardItem) => latestHandlers.current.undoAutoTransition(item),
+    dismissNeedsYou: (entry: NeedsYouItem) => latestHandlers.current.dismissNeedsYou(entry),
+    dismissAllNeedsYou: () => latestHandlers.current.dismissAllNeedsYou(),
+    openNeedsYou: (entry: NeedsYouItem) => latestHandlers.current.openNeedsYou(entry),
+    openInboxSpace: (entry: SpaceInboxEntry) => latestHandlers.current.openInboxSpace(entry),
+    instantStartSpace: () => latestHandlers.current.instantStartSpace(),
+    restoreVersion: (item: BoardItem, revision: number) => latestHandlers.current.restoreVersion(item, revision),
+    repairHistory: (item: BoardItem, expectedRevision: number) =>
+      latestHandlers.current.repairHistory(item, expectedRevision),
+    confirmPurge: () => latestHandlers.current.confirmPurge(),
+    actionPurge: (item: BoardItem) => latestHandlers.current.actionPurge(item),
+    actionEmptyTrash: () => latestHandlers.current.actionEmptyTrash(),
+    startNote: (item: BoardItem, workflow?: string, profileId?: string) =>
+      latestHandlers.current.startNote(item, workflow, profileId),
+    startInboxItem: (item: BoardItem) => latestHandlers.current.startInboxItem(item),
+    submitConfirmDone: () => latestHandlers.current.submitConfirmDone(),
     actions,
     stablePromote,
     stableDemote,
     stableReparent,
     filing,
-    updateItem,
-  };
+    updateItem: (item: BoardItem, fields: Partial<NoteFields>) => latestHandlers.current.updateItem(item, fields),
+  }), [actions, stablePromote, stableDemote, stableReparent, filing]);
 }

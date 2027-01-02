@@ -134,6 +134,8 @@
     "subtaskCreatedNotice": "已创建子任务：{{title}}",
     "subtaskCreatedRoot": "已创建并绑定任务：{{title}}",
     "subtaskCreateFailed": "创建任务失败：{{error}}",
+    "subtaskParentHint": "父级：{{title}}",
+    "subtaskSwitchHint": "切换任务",
     "summaryUnavailable": "生成摘要未启用：{{error}}"
   },
   "ui": {
@@ -420,7 +422,8 @@
     "cancelEdit": "取消",
     "globalBadge": "全局指令",
     "quickToggleOn": "已设一键发送",
-    "quickToggleOff": "设为一键发送"
+    "quickToggleOff": "设为一键发送",
+    "allTags": "全部标签"
   },
   "deferred": {
     "heldState": "在等你确认",
@@ -472,7 +475,7 @@
     "emptyTitle": "还没有一键发送的指令",
     "emptyMessage": "在指令库中点击任意指令的「设为一键发送」即可加入。",
     "edit": "编辑",
-    "delete": "移入回收站",
+    "delete": "移出一键发送",
     "editUnavailable": "这条指令当前不可编辑。",
     "deleteTitle": "删除「{{title}}」"
   },
@@ -1340,6 +1343,7 @@
     "spaceCountsMeta": "{{tasks}} 任务 · {{designs}} 设计",
     "spinoffContextBanner": "已继承原任务层级、人工正文与关联设计稿，默认不硬绑旧会话。",
     "spinoffCreated": "已摘出为独立任务",
+    "spinoffDesignLinkPartialFail": "任务已创建，但部分关联设计稿同步失败",
     "spinoffSheetTitle": "摘出独立任务",
     "spinoffToSpace": "摘出到新会话",
     "statusCycleHint": "切换状态：{{status}}",

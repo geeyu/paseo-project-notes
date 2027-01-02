@@ -1,5 +1,5 @@
 import type { PluginTheme } from "@getpaseo/plugin";
-import { useToast } from "@getpaseo/plugin/client/ui";
+import { copyText, useToast } from "@getpaseo/plugin/client/ui";
 import { QueryClientContext, QueryClientProvider } from "@tanstack/react-query";
 import { useContext, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { INBOX_PROJECT_ID, type BoardItem, type NoteFields } from "../../shared/board";
@@ -192,6 +192,15 @@ export function UnifiedTaskInlineEditor({
     }
   };
 
+  const handleCopyDraft = (fields: NoteFields) => {
+    const text = [fields.title.trim(), fields.body.trim()].filter(Boolean).join("\n\n");
+    if (!text) return;
+    void copyText(text).then(
+      () => toast.show(t("board.copied"), { variant: "success" }),
+      () => undefined,
+    );
+  };
+
   return (
     <EditorQueryBoundary>
       <EditorForm
@@ -215,7 +224,7 @@ export function UnifiedTaskInlineEditor({
         submitLabel={t("editor.save")}
         onCancel={onCancel}
         onSave={fields => { void handleSave(fields); }}
-        onCopyDraft={() => undefined}
+        onCopyDraft={handleCopyDraft}
         onLoadLatest={handleLoadLatest}
         onNestedOverlayChange={onNestedOpenChange}
       />
