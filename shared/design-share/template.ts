@@ -539,7 +539,7 @@ ${versionMetaCss}
       <button type="button" class="seg-btn active" id="zoom-fit" data-zoom="fit" data-i18n="zoomFit" data-i18n-title="zoomFit" data-i18n-title-suffix=" (f)" title="${L.zoomFit} (f)">${L.zoomFit}</button>
       <button type="button" class="seg-btn" id="zoom-actual" data-zoom="actual" data-i18n="zoomActual" data-i18n-title="zoomActual" data-i18n-title-suffix=" (f)" title="${L.zoomActual} (f)">${L.zoomActual}</button>
     </div>` : ""}
-    ${commentsCount ? `<button type="button" class="btn-sec" id="comments-toggle" data-i18n-title="comments" data-i18n-title-suffix=" (c)" title="${L.comments} (c)"><span data-i18n="comments">${L.comments}</span> <span class="mono">${commentsCount}</span></button>` : ""}
+    <button type="button" class="btn-sec" id="comments-toggle" data-i18n-title="comments" data-i18n-title-suffix=" (c)" title="${L.comments} (c)"${commentsCount ? "" : " hidden"}><span class="live-dot-inline" id="comments-live-dot" hidden aria-hidden="true"></span><span data-i18n="comments">${L.comments}</span> <span class="mono" id="comments-count-badge">${commentsCount}</span></button>
     <button type="button" class="icon-btn hide-mobile" id="palette-toggle" data-i18n-title="paletteOpen" data-i18n-aria="paletteOpen" title="${L.paletteOpen}" aria-label="${L.paletteOpen}">
       <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="m21 21-4.3-4.3"/></svg>
     </button>
@@ -655,15 +655,34 @@ ${versionMetaCss}
   <div class="ink-overlay" id="ink-overlay"></div>
 </main>
 
-${commentsCount ? `<aside class="comments-drawer" id="comments-drawer" hidden>
-  <div class="drawer-head"><span><span data-i18n="comments">${L.comments}</span> <span class="mono muted-inline">${commentsCount}</span></span><button type="button" class="icon-btn" id="comments-close" data-i18n-aria="closeComments" aria-label="${L.closeComments}">×</button></div>
-  <div class="comments-filter" role="group">
-    <button type="button" class="comments-filter-btn active" data-comment-filter="all" aria-pressed="true"><span data-i18n="commentsAll">${L.commentsAll}</span> <span class="mono">${commentsCount}</span></button>
-    <button type="button" class="comments-filter-btn" data-comment-filter="pending" aria-pressed="false"><span data-i18n="commentPending">${L.commentPending}</span> <span class="mono">${pendingCommentsCount}</span></button>
-    <button type="button" class="comments-filter-btn" data-comment-filter="resolved" aria-pressed="false"><span data-i18n="commentResolved">${L.commentResolved}</span> <span class="mono">${resolvedCommentsCount}</span></button>
+<aside class="comments-drawer" id="comments-drawer" hidden>
+  <div class="drawer-head">
+    <div class="drawer-head-left">
+      <span><span data-i18n="comments">${L.comments}</span> <span class="mono muted-inline" id="comments-drawer-count">${commentsCount}</span></span>
+      <span class="live-review-pill" id="live-review-status" hidden><span class="live-review-dot" aria-hidden="true"></span><span id="live-review-status-text" data-i18n="liveReviewBadge">${L.liveReviewBadge}</span></span>
+    </div>
+    <button type="button" class="icon-btn" id="comments-close" data-i18n-aria="closeComments" aria-label="${L.closeComments}">×</button>
   </div>
-  <div class="drawer-body">${renderCommentsHtml(design, L)}</div>
-</aside>` : ""}
+  <div class="live-review-composer" id="live-review-composer" hidden>
+    <div class="live-review-row">
+      <select id="live-review-board" class="live-review-select" data-i18n-aria="liveReviewArtboardLabel" aria-label="${L.liveReviewArtboardLabel}">
+        ${allBoards.map((b, i) => `<option value="${escapeHtml(b.id)}">${String(i + 1).padStart(2, "0")} · ${escapeHtml(stripLeadingNumber(b.title))}</option>`).join("")}
+      </select>
+      <input id="live-review-author" class="live-review-input" type="text" maxlength="48" data-i18n-placeholder="liveReviewAuthorPlaceholder" data-i18n-aria="liveReviewAuthorPlaceholder" placeholder="${L.liveReviewAuthorPlaceholder}" aria-label="${L.liveReviewAuthorPlaceholder}">
+    </div>
+    <textarea id="live-review-body" class="live-review-textarea" rows="3" maxlength="2000" data-i18n-placeholder="liveReviewBodyPlaceholder" data-i18n-aria="liveReviewBodyPlaceholder" placeholder="${L.liveReviewBodyPlaceholder}" aria-label="${L.liveReviewBodyPlaceholder}"></textarea>
+    <div class="live-review-actions">
+      <span class="live-review-feedback" id="live-review-feedback" role="status" aria-live="polite"></span>
+      <button type="button" class="live-review-submit" id="live-review-submit" data-i18n="liveReviewSubmit">${L.liveReviewSubmit}</button>
+    </div>
+  </div>
+  <div class="comments-filter" role="group">
+    <button type="button" class="comments-filter-btn active" data-comment-filter="all" aria-pressed="true"><span data-i18n="commentsAll">${L.commentsAll}</span> <span class="mono" id="comments-count-all">${commentsCount}</span></button>
+    <button type="button" class="comments-filter-btn" data-comment-filter="pending" aria-pressed="false"><span data-i18n="commentPending">${L.commentPending}</span> <span class="mono" id="comments-count-pending">${pendingCommentsCount}</span></button>
+    <button type="button" class="comments-filter-btn" data-comment-filter="resolved" aria-pressed="false"><span data-i18n="commentResolved">${L.commentResolved}</span> <span class="mono" id="comments-count-resolved">${resolvedCommentsCount}</span></button>
+  </div>
+  <div class="drawer-body" id="comments-list">${renderCommentsHtml(design, L)}</div>
+</aside>
 
 <div class="mobile-drawer" id="mobile-drawer" hidden>
   <div class="mobile-drawer-head"><span data-i18n="directory">${L.directory}</span><button type="button" class="icon-btn" id="mobile-drawer-close" data-i18n-aria="closeDirectory" aria-label="${L.closeDirectory}">×</button></div>

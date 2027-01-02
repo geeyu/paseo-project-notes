@@ -523,5 +523,6 @@
   "versionForkShort": "Fork",
   "mobileForkFromLabel": "Fork new branch from {{version}}",
   "mobilePresetDiagram": "Diagram",
-  "mobileEditArtboard": "Rename / resize artboard"
+  "mobileEditArtboard": "Rename / resize artboard",
+  "overviewOpenGraph": "Relationship graph"
 }

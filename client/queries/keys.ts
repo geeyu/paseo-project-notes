@@ -158,6 +158,14 @@ export const queryKeys = {
     ["project-notes", "canvas-design", hostId, workspaceId, slug] as const,
   canvasDesignVersion: (hostId: string, workspaceId: string, slug: string, version: string) =>
     ["project-notes", "canvas-design-version", hostId, workspaceId, slug, version] as const,
+  entitySearch: (hostId: string, query: string, kindsKey = "", poolId = "") =>
+    ["project-notes", "entity-search", hostId, query, kindsKey, poolId] as const,
+  entityBacklinks: (hostId: string, uid: string) =>
+    ["project-notes", "entity-backlinks", hostId, uid] as const,
+  entityGraph: (hostId: string, focusUid = "", poolId = "", includeArchived = false) =>
+    ["project-notes", "entity-graph", hostId, focusUid, poolId, includeArchived ? "1" : "0"] as const,
+  entityTimeline: (hostId: string, uid = "", poolId = "") =>
+    ["project-notes", "entity-timeline", hostId, uid, poolId] as const,
 } as const;
 
 export interface InvalidateProjectNotesOptions {
@@ -228,6 +236,21 @@ export async function invalidateProjectNotesQueries(
     tasks.push(
       queryClient.invalidateQueries({ queryKey: queryKeys.prompts(hostId) }),
       queryClient.invalidateQueries({ queryKey: queryKeys.quickManagerPrompts(hostId) }),
+    );
+  }
+  if (
+    opts?.includeDashboard !== false
+    || opts?.includeDesigns
+    || opts?.includeDesignComments
+    || opts?.includeLaunches
+    || opts?.includePrompts
+    || opts?.includeTaxonomy
+  ) {
+    tasks.push(
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "entity-search", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "entity-backlinks", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "entity-graph", hostId] }),
+      queryClient.invalidateQueries({ queryKey: ["project-notes", "entity-timeline", hostId] }),
     );
   }
   await Promise.all(tasks);

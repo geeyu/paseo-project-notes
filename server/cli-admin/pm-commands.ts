@@ -7,12 +7,14 @@ import type { Command } from "commander";
 import { z } from "zod";
 import { UI_TOKEN_THEMES } from "../../shared/admin-contract";
 import { designArchetypeSchema } from "../../shared/canvas/design";
+import { entityNodeKindSchema } from "../../shared/entity-graph-schema";
 import { LINK_RELATION_ENDPOINTS, linkEntityTypeSchema, linkRelationSchema, linkRoleSchema, type LinkEdge } from "../../shared/links";
 import { statusSchema, workTypeSchema } from "../../shared/schema";
 import { poolColorSchema } from "../../shared/taxonomy-schema";
 import { t } from "../../shared/text";
 import { getAdminSchemaManifest } from "../admin-service";
 import { formatDoctorReport, runDataDoctor } from "../doctor";
+import { EntityNodeProjection } from "../projections/entity-node-projection";
 import { StateReconciler } from "../reconciler";
 import { runLegacyTaskCleanup } from "../store/legacy-cleanup";
 import {
@@ -101,6 +103,16 @@ export const PM_COMMAND_SPECS: readonly CliSubcommandSpec[] = [
       { name: "help" },
     ],
   },
+  {
+    name: "entity", defaultSubcommand: "search", subcommands: [
+      { name: "search", values: ["query", "kinds", "pool", "project", "limit"] },
+      { name: "backlinks", values: ["uid"] },
+      { name: "graph", values: ["focus", "pool", "project", "limit"], flags: ["all", "include-archived"] },
+      { name: "timeline", values: ["uid", "pool", "project", "limit"] },
+      { name: "reconcile" },
+      { name: "help" },
+    ],
+  },
 ];
 
 export const PM_SUBCOMMAND_HELP: Record<string, string> = {
@@ -147,6 +159,12 @@ export const PM_SUBCOMMAND_HELP: Record<string, string> = {
   ls [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]
   add --relation <rel> --from <id> --to <id> [--from-type <t>] [--to-type <t>] [--role primary|reference] [--json]
   rm [--relation <rel>] [--from-type <t>] [--from <id>] [--to-type <t>] [--to <id>] [--json]`,
+  entity: `Usage: notes entity <search|backlinks|graph|timeline|reconcile> [options]
+  search [query] [--kinds task,design,space,decision,prompt] [--pool <id>] [--limit N] [--json]
+  backlinks <uid> [--json]
+  graph [focusUid] [--pool <id>] [--all] [--limit N] [--json]
+  timeline [uid] [--pool <id>] [--limit N] [--json]
+  reconcile [--json]`,
   migrate: `Usage: notes migrate [--dry-run|--apply] [--json]
   Wash historical note-*/ws-* designs, launches, and tasks into links.json cleanly (defaults to --dry-run).`,
   cleanup: `Usage: notes cleanup [--dry-run|--apply] [--no-backup] [--json]
@@ -468,9 +486,73 @@ async function runLinkCommand(args: ParsedArgs, { service, ctx, emit }: AdminCom
   return 0;
 }
 
+async function runEntityCommand(args: ParsedArgs, { deps, emit }: AdminCommandContext): Promise<number> {
+  const action = args.positionals[0] ?? "search";
+  const projection = new EntityNodeProjection({ env: deps.env });
+  const poolId = args.values.get("pool") ?? args.values.get("project") ?? null;
+  if (action === "search") {
+    const query = args.values.get("query") ?? args.positionals[1] ?? "";
+    const rawKinds = args.values.get("kinds") ? splitCsv(args.values.get("kinds")) : undefined;
+    const kinds = rawKinds?.length ? rawKinds.map(k => entityNodeKindSchema.parse(k)) : undefined;
+    const limit = args.values.has("limit") ? z.coerce.number().int().min(1).max(100).parse(args.values.get("limit")) : 40;
+    const res = await projection.search({ query, ...(kinds ? { kinds } : {}), ...(poolId ? { poolId } : {}), limit });
+    const lines = res.items.length
+      ? res.items.map(n => `[${n.kind}] ${n.uid}\t${n.status}\t${n.title}`)
+      : [`No entities matching "${query}" (${res.tookMs}ms)`];
+    emit(lines.join("\n"), res);
+    return 0;
+  }
+  if (action === "backlinks") {
+    const uid = reqArg(args.positionals[1] ?? args.values.get("uid"), "entity backlinks", "<uid>");
+    const res = await projection.getBacklinks(uid);
+    const lines = [
+      `${res.node ? `[${res.node.kind}] ${res.node.title}` : uid} (in=${res.incoming.length}, out=${res.outgoing.length})`,
+      ...res.incoming.map(e => `  <- [${e.edge.relation}] ${e.node.uid} ${e.node.title}`),
+      ...res.outgoing.map(e => `  -> [${e.edge.relation}] ${e.node.uid} ${e.node.title}`),
+    ];
+    emit(lines.join("\n"), res);
+    return 0;
+  }
+  if (action === "graph") {
+    const focusUid = args.values.get("focus") ?? args.positionals[1] ?? null;
+    const maxNodes = args.values.has("limit") ? z.coerce.number().int().min(10).max(400).parse(args.values.get("limit")) : 240;
+    const res = await projection.getGraph({
+      ...(focusUid ? { focusUid } : {}),
+      ...(poolId ? { poolId } : {}),
+      includeArchived: args.flags.has("all") || args.flags.has("include-archived"),
+      maxNodes,
+    });
+    emit(
+      `Entity graph: nodes=${res.nodes.length}, edges=${res.edges.length} (tasks=${res.trees.tasks.length}, spaces=${res.trees.spaces.length}, designs=${res.trees.designs.length})`,
+      res,
+    );
+    return 0;
+  }
+  if (action === "timeline") {
+    const uid = args.values.get("uid") ?? args.positionals[1] ?? null;
+    const limit = args.values.has("limit") ? z.coerce.number().int().min(1).max(120).parse(args.values.get("limit")) : 40;
+    const res = await projection.getTimeline({ ...(uid ? { uid } : {}), ...(poolId ? { poolId } : {}), limit });
+    const lines = res.items.length
+      ? res.items.map(ev => `${ev.timestamp.slice(0, 19).replace("T", " ")}\t[${ev.actor}${ev.locked ? ":locked" : ""}]\t${ev.eventType}\t${ev.title}`)
+      : ["No activity events"];
+    emit(lines.join("\n"), res);
+    return 0;
+  }
+  if (action === "reconcile") {
+    const res = await projection.reconcileConsistency();
+    emit(
+      `Entity reconcile (${res.ok ? "PASS" : "FAIL"}): fts=${res.ftsCount} meta=${res.metaCount} edges=${res.edgeCount} issues=${res.issues.length}`,
+      res,
+    );
+    return res.ok ? 0 : 1;
+  }
+  throw new CliError(t("cli.adminUnknownAction", { command: "entity", action }));
+}
+
 const PM_DISPATCH: Record<string, (args: ParsedArgs, ctx: AdminCommandContext) => Promise<number>> = {
   project: runProjectCommand, task: runTaskCommand, idea: runIdeaCommand,
   prompt: runPromptCommand, space: runSpaceCommand, link: runLinkCommand,
+  entity: runEntityCommand,
 };
 
 export async function runPmCommand(args: ParsedArgs, commandCtx: AdminCommandContext): Promise<number | null> {

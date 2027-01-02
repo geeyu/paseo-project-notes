@@ -394,7 +394,9 @@ export const versionKey = (version: NoteVersion): string =>
   createHash("sha256").update(JSON.stringify(version)).digest("hex");
 
 export function ftsQuoteTerm(term: string): string {
-  return `"${term.replace(/"/g, '""')}"`;
+  // Strip NUL bytes and ASCII control characters so SQLite's C FTS5 parser can never truncate before the closing quote.
+  const sanitized = term.replace(/[\u0000-\u001f\u007f]+/g, " ").trim();
+  return `"${sanitized.replace(/"/g, '""')}"`;
 }
 
 export function rebuildFts(db: DatabaseSync): void {

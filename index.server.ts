@@ -3,6 +3,7 @@ import { createPluginContainer, disposeReportHub, ensureBeforeExitHook } from ".
 import { registerLifecycleHooks } from "./server/adapters/hooks";
 import { registerBoardRpcs } from "./server/adapters/rpc-board";
 import { registerDesignRpcs } from "./server/adapters/rpc-design";
+import { registerEntityRpcs } from "./server/adapters/rpc-entity";
 import { registerSpaceRpcs } from "./server/adapters/rpc-space";
 
 export { disposeReportHub };
@@ -17,6 +18,7 @@ export default function contribute(server: PluginServerContext) {
   registerDesignRpcs(container);
   registerSpaceRpcs(container);
   registerBoardRpcs(container);
+  registerEntityRpcs(container);
   ensureBeforeExitHook();
   return () => container.dispose();
 }

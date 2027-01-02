@@ -20,6 +20,7 @@ import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-m
 import { DESIGN_DESKTOP_MODES_CHUNK } from "../shared/generated/design-desktop-modes-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
+import { ENTITY_GRAPH_CHUNK } from "../shared/generated/entity-graph-chunk-manifest";
 import { GALLERY_CHUNK } from "../shared/generated/gallery-chunk-manifest";
 import { IFRAME_DESKTOP_CHUNK } from "../shared/generated/iframe-desktop-chunk-manifest";
 import { IFRAME_PREVIEW_CHUNK } from "../shared/generated/iframe-preview-chunk-manifest";
@@ -38,6 +39,7 @@ const CHUNK_MANIFESTS: readonly ClientChunkManifest[] = [
   GALLERY_CHUNK,
   SPACES_CHUNK,
   BOARD_TOOLS_CHUNK,
+  ENTITY_GRAPH_CHUNK,
   COCKPIT_CHUNK,
   DIALOGS_CHUNK,
   DESIGN_DESKTOP_CHUNK,

@@ -12,6 +12,8 @@ import {
   pendingChangeOf,
 } from "../../shared/canvas/view";
 import { deriveOverviewBanner } from "../../shared/canvas/workflow-presenter";
+import { formatEntityUid } from "../../shared/entity-graph";
+import { openEntityGraphOverlay } from "../design-popover-bus";
 import { NO_WRAP_LABEL, fontSize, radius, space, toneColor } from "../kit";
 import { useOptionalCanvasSession, useOptionalCanvasUi } from "./canvas-context";
 import { DecisionCard, reportKindKey, type CanvasTranslate } from "./shared-views";
@@ -88,6 +90,11 @@ export function DesktopOverview(props: DesktopOverviewProps) {
   const onUndoReconcile = props.onUndoReconcile ?? session?.undoReconcile;
   const metaInfo = ui?.metaInfo;
   const onOpenMetaLinks = ui?.openMetaLinks;
+  const dirSegments = view.directory ? view.directory.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean) : [];
+  const lastDirSeg = dirSegments.at(-1) ?? null;
+  const parentDirSeg = dirSegments.at(-2) ?? null;
+  const designKeyFromDir = lastDirSeg === view.slug && parentDirSeg && parentDirSeg !== "designs" ? parentDirSeg : lastDirSeg;
+  const designUid = designKeyFromDir && view.slug ? formatEntityUid("design", `${designKeyFromDir}/${view.slug}`) : null;
 
   const colors = theme.colors;
   const accentText = toneColor(theme, "accent", "text");
@@ -150,28 +157,53 @@ export function DesktopOverview(props: DesktopOverviewProps) {
                 {t("metaLinksTitle")}
               </Text>
             </View>
-            {onOpenMetaLinks ? (
-              <Pressable
-                testID="overview-edit-links-btn"
-                accessibilityRole="button"
-                accessibilityLabel={t("metaEditLinks")}
-                onPress={onOpenMetaLinks}
-                style={({ pressed }) => ({
-                  flexShrink: 0,
-                  minHeight: 26,
-                  paddingHorizontal: space.sm + 2,
-                  justifyContent: "center",
-                  borderRadius: radius.sm + 1,
-                  borderWidth: 1,
-                  borderColor: toneColor(theme, "accent", "line"),
-                  backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
-                })}
-              >
-                <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
-                  {t("metaEditLinks")}
-                </Text>
-              </Pressable>
-            ) : null}
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+              {designUid ? (
+                <Pressable
+                  testID="overview-open-graph-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("overviewOpenGraph")}
+                  onPress={() => { openEntityGraphOverlay(designUid); }}
+                  style={({ pressed }) => ({
+                    flexShrink: 0,
+                    flexDirection: "row",
+                    alignItems: "center",
+                    gap: 4,
+                    minHeight: 26,
+                    paddingHorizontal: space.sm,
+                    justifyContent: "center",
+                    borderRadius: radius.sm + 1,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? colors.surface2 : colors.surface0,
+                  })}
+                >
+                  <Icon name="Network" size={12} color={colors.foregroundMuted} />
+                </Pressable>
+              ) : null}
+              {onOpenMetaLinks ? (
+                <Pressable
+                  testID="overview-edit-links-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("metaEditLinks")}
+                  onPress={onOpenMetaLinks}
+                  style={({ pressed }) => ({
+                    flexShrink: 0,
+                    minHeight: 26,
+                    paddingHorizontal: space.sm + 2,
+                    justifyContent: "center",
+                    borderRadius: radius.sm + 1,
+                    borderWidth: 1,
+                    borderColor: toneColor(theme, "accent", "line"),
+                    backgroundColor: pressed ? colors.surface2 : toneColor(theme, "accent", "soft"),
+                  })}
+                >
+                  <Text style={{ ...NO_WRAP_LABEL, color: accentText, fontSize: fontSize.meta, fontWeight: "600" }}>
+                    {t("metaEditLinks")}
+                  </Text>
+                </Pressable>
+              ) : null}
+            </View>
           </View>
           <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.md }}>
             <View style={{ flexDirection: "row", alignItems: "center", gap: 6 }}>

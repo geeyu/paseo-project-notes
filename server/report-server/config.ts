@@ -375,22 +375,30 @@ export async function readServingRecordsCached(root: string): Promise<ExportReco
   }
 }
 
-/** Resolves a serving share directory by `shareId` directly via SQLite `published_exports` partial index. */
-export async function resolveServingDirCached(root: string, shareId: string): Promise<string | null> {
+/** Resolves a serving export record by `shareId` directly via SQLite `published_exports`. */
+export async function resolveServingRecordCached(root: string, shareId: string): Promise<ExportRecord | null> {
   const resolved = path.resolve(root);
   if (!existsSync(unifiedDbPath(resolved))) return null;
   try {
     const db = openUnifiedDb(resolved);
     const row = db
       .prepare(
-        `SELECT dir FROM published_exports
+        `SELECT payload_json FROM published_exports
          WHERE status = 'serving' AND share_id = ?
          ORDER BY created_at ASC, rowid ASC
          LIMIT 1`,
       )
-      .get(shareId) as { dir: string } | undefined;
-    return row?.dir ?? null;
+      .get(shareId) as { payload_json: string } | undefined;
+    if (!row) return null;
+    const checked = exportRecordSchema.safeParse(JSON.parse(row.payload_json));
+    return checked.success && checked.data.status === "serving" ? checked.data : null;
   } catch {
     return null;
   }
+}
+
+/** Resolves a serving share directory by `shareId` directly via SQLite `published_exports` partial index. */
+export async function resolveServingDirCached(root: string, shareId: string): Promise<string | null> {
+  const record = await resolveServingRecordCached(root, shareId);
+  return record?.dir ?? null;
 }

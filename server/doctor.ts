@@ -61,6 +61,8 @@ const EXPECTED_CURRENT_TABLES = new Set([
   "published_exports",
   "outbox_events",
   "domain_events",
+  "entity_index_meta",
+  "entities_fts",
 ]);
 
 function scanDiskDesigns(designsRoot: string): Set<string> {
@@ -345,6 +347,25 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
     }
   }
 
+  // AC-V26: Unified EntityNode FTS5 index parity (`entity_index_meta` <-> `entities_fts`)
+  const entityFtsIssues: string[] = [];
+  if (tables.has("entity_index_meta") && tables.has("entities_fts")) {
+    const metaUids = new Set(
+      (db.prepare("SELECT uid FROM entity_index_meta").all() as Array<{ uid: string }>).map(r => r.uid),
+    );
+    const ftsRows = db.prepare("SELECT uid FROM entities_fts").all() as Array<{ uid: string }>;
+    const ftsUids = new Set(ftsRows.map(r => r.uid));
+    if (ftsRows.length !== ftsUids.size) {
+      entityFtsIssues.push(`duplicate entities_fts rows (${ftsRows.length} rows vs ${ftsUids.size} unique)`);
+    }
+    for (const uid of metaUids) {
+      if (!ftsUids.has(uid)) entityFtsIssues.push(`missing entities_fts row for ${uid}`);
+    }
+    for (const uid of ftsUids) {
+      if (!metaUids.has(uid)) entityFtsIssues.push(`orphan entities_fts row ${uid}`);
+    }
+  }
+
   // AC-E1: unexpected legacy tables check (ignore sqlite internal & fts5 shadow tables)
   const zombieTables = [...tables].filter(
     (name) => !EXPECTED_CURRENT_TABLES.has(name) && !name.startsWith("sqlite_") && !name.includes("_fts"),
@@ -438,6 +459,14 @@ export function runDataDoctor(env: Record<string, string | undefined> = process.
       status: legacyWorkflowStates.length > 0 ? "warn" : "pass",
       count: legacyWorkflowStates.length,
       details: legacyWorkflowStates.slice(0, 20),
+    },
+    {
+      id: "entity-fts-index-parity",
+      criterion: "AC-V26",
+      title: "Unified EntityNode FTS5 index matches entity_index_meta 1:1",
+      status: entityFtsIssues.length > 0 ? "fail" : "pass",
+      count: entityFtsIssues.length,
+      details: entityFtsIssues.slice(0, 20),
     },
   ];
 

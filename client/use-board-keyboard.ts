@@ -33,6 +33,7 @@ export interface UseBoardKeyboardInput {
   instantStartSpace: () => Promise<void> | void;
   openDetail: (item: BoardItem) => void;
   openDesignEntry: (entry: DesignLibraryEntryView) => void;
+  openEntitySearch?: () => void;
   setFilterBarOpen: (value: boolean | ((prev: boolean) => boolean)) => void;
   resetViewFilters: () => void;
 }
@@ -63,6 +64,7 @@ export function useBoardKeyboard({
   instantStartSpace,
   openDetail,
   openDesignEntry,
+  openEntitySearch,
   setFilterBarOpen,
   resetViewFilters,
 }: UseBoardKeyboardInput): void {
@@ -94,6 +96,7 @@ export function useBoardKeyboard({
     instantStartSpace,
     openDetail,
     openDesignEntry,
+    openEntitySearch,
     setFilterBarOpen,
     resetViewFilters,
     focusInboxCaptureRef,
@@ -109,6 +112,7 @@ export function useBoardKeyboard({
     instantStartSpace,
     openDetail,
     openDesignEntry,
+    openEntitySearch,
     setFilterBarOpen,
     resetViewFilters,
     focusInboxCaptureRef,
@@ -162,8 +166,16 @@ export function useBoardKeyboard({
   useKeyScope(
     KEY_SCOPE_PRIORITY.BASE,
     event => {
-      if (event.metaKey || event.ctrlKey || event.altKey) return false;
       if (event.targetIsEditable) return false;
+      if ((event.metaKey || event.ctrlKey) && !event.altKey && !event.shiftKey && (event.key === "k" || event.key === "K")) {
+        if (!event.repeat && ctxRef.current.openEntitySearch) {
+          event.preventDefault();
+          ctxRef.current.openEntitySearch();
+          return true;
+        }
+        return false;
+      }
+      if (event.metaKey || event.ctrlKey || event.altKey) return false;
 
       const ctx = ctxRef.current;
       const key = event.key;

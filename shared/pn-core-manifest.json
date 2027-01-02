@@ -49,5 +49,6 @@
   "@pn/core/report-rpc": "shared/report-rpc.ts",
   "@pn/core/command-registry": "client/platform/command-registry.ts",
   "@pn/core/search": "client/search.ts",
-  "@pn/core/composer": "shared/composer.ts"
+  "@pn/core/composer": "shared/composer.ts",
+  "@pn/core/entity-graph": "shared/entity-graph.ts"
 }

@@ -90,7 +90,7 @@ const workbenchStore = createWorkbenchStore(
 
 // Screen params come straight from the URL: ?view=spaces, ?view=designs, ?itemId=…, ?slug=…&reportId=…&artboardId=…
 const initialScreenParams = Object.fromEntries(
-  ["design", "itemId", "slug", "reportId", "artboardId", "query", "agentId", "projectId"]
+  ["design", "itemId", "slug", "reportId", "artboardId", "query", "agentId", "projectId", "overlay", "focusUid"]
     .filter(key => params.get(key))
     .map(key => [key, params.get(key)]),
 );

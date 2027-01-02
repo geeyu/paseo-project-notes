@@ -16,9 +16,11 @@ import {
   HEALTH_SERVICE,
   isAllowedRequestHost,
   isInside,
+  isLoopbackAddress,
   isLoopbackRequest,
   parseHostHeader,
   readServingRecordsCached,
+  readShareConfig,
   resolvePort,
   resolvePortForBind,
   resolveServingDirCached,
@@ -31,8 +33,10 @@ import {
   baseSecurityHeaders,
   extractRedirectLangQuery,
   HTML_DESIGN_ARTBOARD_CSP,
+  HTML_DESIGN_SHARE_LIVE_CSP,
   HTML_FRAME_CSP,
   HTML_TOP_CSP,
+  injectLiveReviewMeta,
   inlineLocalStylesheets,
   isActiveNonHtmlMime,
   MAX_HTML_INLINE_BYTES,
@@ -42,15 +46,122 @@ import {
   textResponse,
 } from "./html-shell";
 import { resolveHubBuildHash } from "./hub-process";
+import {
+  createLiveCommentsStreamResponse,
+  MAX_LIVE_COMMENT_BODY_BYTES,
+  readLiveDesignComments,
+  resolveLiveDesignTarget,
+  submitLiveReviewComment,
+  type LiveDesignTarget,
+} from "./live-review";
 
 type DirResolver = (shareId: string) => Promise<string | null> | string | null;
+type LiveDesignResolver = (shareId: string) => Promise<LiveDesignTarget | null> | LiveDesignTarget | null;
 type HubIndexRenderer = (req: IncomingMessage, validatedHost: string) => Promise<string>;
+
+const LIVE_COMMENTS_POST_PATH = /^\/s\/[a-f0-9]{32}\/api\/comments$/;
 
 interface RequestHandlerOptions extends HostAllowlistOptions {
   /** Opt-in to allow non-loopback (LAN) requests to enumerate active shares on Hub root routes. */
   allowLanIndex?: boolean;
   /** Stable build hash captured at server startup for stale-hub restart detection. */
   buildHash?: string;
+  /** Live design target resolver (enabled only on the Hub server; static single-dir servers stay strictly read-only). */
+  resolveLiveDesign?: LiveDesignResolver;
+}
+
+function jsonResponse(status: number, body: unknown, method = "GET"): Response {
+  const headers = baseSecurityHeaders({ "Content-Type": "application/json; charset=utf-8" });
+  return new Response(method === "HEAD" ? null : JSON.stringify(body), { status, headers });
+}
+
+async function readBoundedJsonBody(req: Request, maxBytes: number): Promise<{ ok: true; data: unknown } | { ok: false; status: number; error: string }> {
+  const contentLengthHeader = req.headers.get("content-length");
+  if (contentLengthHeader) {
+    const declared = Number(contentLengthHeader);
+    if (Number.isFinite(declared) && declared > maxBytes) {
+      return { ok: false, status: 413, error: "Request body too large" };
+    }
+  }
+  const reader = req.body?.getReader();
+  if (!reader) return { ok: false, status: 400, error: "Empty request body" };
+  const chunks: Uint8Array[] = [];
+  let total = 0;
+  try {
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      if (!value) continue;
+      total += value.byteLength;
+      if (total > maxBytes) {
+        await reader.cancel().catch(() => undefined);
+        return { ok: false, status: 413, error: "Request body too large" };
+      }
+      chunks.push(value);
+    }
+  } catch {
+    return { ok: false, status: 400, error: "Failed to read request body" };
+  }
+  const merged = Buffer.concat(chunks.map(c => Buffer.from(c.buffer, c.byteOffset, c.byteLength)));
+  try {
+    return { ok: true, data: JSON.parse(merged.toString("utf8")) };
+  } catch {
+    return { ok: false, status: 400, error: "Invalid JSON payload" };
+  }
+}
+
+function resolveClientKey(req: IncomingMessage): string {
+  const remote = req.socket?.remoteAddress ?? "unknown";
+  // Honor X-Forwarded-For ONLY when coming from a trusted local reverse proxy (e.g. Keyway on loopback).
+  // Use the rightmost entry appended by the trusted proxy so attacker-supplied leftmost hops cannot spoof client identity.
+  if (isLoopbackAddress(remote)) {
+    const rawXff = req.headers["x-forwarded-for"];
+    const headerList = Array.isArray(rawXff) ? rawXff : rawXff ? [rawXff] : [];
+    const hops = headerList
+      .flatMap(h => h.split(","))
+      .map(s => s.trim())
+      .filter(Boolean);
+    const rightmost = hops.at(-1);
+    if (rightmost && rightmost.length <= 64) return `xff:${rightmost}`;
+  }
+  return remote;
+}
+
+async function isAllowedLiveReviewOrigin(
+  rawOrigin: string | undefined,
+  validatedHost: string,
+  root: string | undefined,
+): Promise<boolean> {
+  if (!rawOrigin) return true;
+  const trimmed = rawOrigin.trim();
+  if (!trimmed || trimmed.toLowerCase() === "null") return false;
+  let originUrl: URL;
+  try {
+    originUrl = new URL(trimmed);
+  } catch {
+    return false;
+  }
+  if (originUrl.protocol !== "http:" && originUrl.protocol !== "https:") return false;
+  if (originUrl.host.toLowerCase() === validatedHost.toLowerCase()) return true;
+  if (root) {
+    const shareCfg = await readShareConfig(root).catch(() => null);
+    const rawCustom = shareCfg?.customOrigin?.trim();
+    if (rawCustom) {
+      if (/^https?:\/\//i.test(rawCustom)) {
+        try {
+          const custom = new URL(rawCustom);
+          if (originUrl.origin.toLowerCase() === custom.origin.toLowerCase()) return true;
+        } catch { /* ignore invalid customOrigin */ }
+      } else {
+        // Support bare host / host:port customOrigin entries (permitted by shareHostConfigSchema).
+        const normalized = rawCustom.replace(/\/+$/, "").toLowerCase();
+        if (originUrl.host.toLowerCase() === normalized || originUrl.hostname.toLowerCase() === normalized) {
+          return true;
+        }
+      }
+    }
+  }
+  return false;
 }
 
 function createRequestHandler(
@@ -63,17 +174,22 @@ function createRequestHandler(
     Variables: { validatedHost: string; validatedHostname: string; rawUrl: string };
   }>();
 
-  // Security gate: Host allowlist (anti-DNS-rebinding), GET/HEAD-only enforcement, URL length cap, and baseline headers.
+  // Security gate: Host allowlist (anti-DNS-rebinding), strict method enforcement (GET/HEAD only,
+  // plus narrowly scoped POST /s/<shareId>/api/comments on live Hub design shares), URL length cap, and baseline headers.
   app.use("*", async (c, next) => {
     const method = (c.req.method ?? "GET").toUpperCase();
     const parsedHost = parseHostHeader(c.req.header("host"));
     if (!parsedHost || !(await isAllowedRequestHost(parsedHost.hostname, hostOptions))) {
       return textResponse(403, "Forbidden\n", method);
     }
-    if (method !== "GET" && method !== "HEAD") {
+    const rawUrl = c.env.incoming.url ?? "/";
+    const rawPath = rawUrl.split("?")[0] ?? "/";
+    const isAllowedLiveCommentPost = method === "POST"
+      && Boolean(hostOptions.resolveLiveDesign)
+      && LIVE_COMMENTS_POST_PATH.test(rawPath);
+    if (method !== "GET" && method !== "HEAD" && !isAllowedLiveCommentPost) {
       return textResponse(405, "Method Not Allowed\n", method, { Allow: "GET, HEAD" });
     }
-    const rawUrl = c.env.incoming.url ?? "/";
     if (rawUrl.length > 8192) {
       return textResponse(404, "Not Found\n", method);
     }
@@ -146,9 +262,87 @@ function createRequestHandler(
     if (!SHARE_ID.test(shareId) || rawPath !== `/s/${shareId}`) {
       return textResponse(404, "Not Found\n", method);
     }
-    const location = `/s/${shareId}/${extractRedirectLangQuery(rawUrl)}`;
+    // Use relative Location so reverse-proxy prefixes (e.g. /p/<svc>/s/<shareId>) are preserved cleanly.
+    const location = `${shareId}/${extractRedirectLangQuery(rawUrl)}`;
     return new Response(null, { status: 302, headers: baseSecurityHeaders({ Location: location }) });
   });
+
+  if (hostOptions.resolveLiveDesign) {
+    const resolveLive = hostOptions.resolveLiveDesign;
+
+    app.get("/s/:shareId/api/comments", async (c) => {
+      const method = c.req.method.toUpperCase();
+      const rawPath = c.get("rawUrl").split("?")[0] ?? "/";
+      const shareId = c.req.param("shareId");
+      if (!SHARE_ID.test(shareId) || rawPath !== `/s/${shareId}/api/comments`) {
+        return textResponse(404, "Not Found\n", method);
+      }
+      const target = await resolveLive(shareId);
+      if (!target) return textResponse(404, "Not Found\n", method);
+      const payload = await readLiveDesignComments(target);
+      return jsonResponse(200, payload, method);
+    });
+
+    app.get("/s/:shareId/api/comments/stream", async (c) => {
+      const method = c.req.method.toUpperCase();
+      const rawPath = c.get("rawUrl").split("?")[0] ?? "/";
+      const shareId = c.req.param("shareId");
+      if (!SHARE_ID.test(shareId) || rawPath !== `/s/${shareId}/api/comments/stream`) {
+        return textResponse(404, "Not Found\n", method);
+      }
+      const target = await resolveLive(shareId);
+      if (!target) return textResponse(404, "Not Found\n", method);
+      if (method === "HEAD") {
+        return new Response(null, {
+          status: 200,
+          headers: baseSecurityHeaders({ "Content-Type": "text/event-stream; charset=utf-8" }),
+        });
+      }
+      const clientKey = resolveClientKey(c.env.incoming);
+      return createLiveCommentsStreamResponse(target, c.req.raw.signal, clientKey);
+    });
+
+    app.post("/s/:shareId/api/comments", async (c) => {
+      const rawPath = c.get("rawUrl").split("?")[0] ?? "/";
+      const shareId = c.req.param("shareId");
+      if (!SHARE_ID.test(shareId) || rawPath !== `/s/${shareId}/api/comments`) {
+        return textResponse(404, "Not Found\n", "POST");
+      }
+      // CSRF + sandboxed-iframe isolation defense:
+      // 1) Require JSON Content-Type + custom X-Design-Review header (cannot be forged by HTML forms or simple CORS).
+      // 2) Reject `Sec-Fetch-Site: cross-site`, opaque `Origin: null`, and any `Origin` not matching `Host` or configured `customOrigin`.
+      const contentType = (c.req.header("content-type") ?? "").split(";", 1)[0]?.trim().toLowerCase() ?? "";
+      if (contentType !== "application/json") {
+        return jsonResponse(415, { error: "Content-Type must be application/json" });
+      }
+      if (c.req.header("x-design-review") !== "1") {
+        return jsonResponse(403, { error: "Missing X-Design-Review header" });
+      }
+      const secFetchSite = c.req.header("sec-fetch-site")?.trim().toLowerCase();
+      if (secFetchSite === "cross-site") {
+        return jsonResponse(403, { error: "Cross-site requests are forbidden" });
+      }
+      const originOk = await isAllowedLiveReviewOrigin(
+        c.req.header("origin"),
+        c.get("validatedHost"),
+        hostOptions.root,
+      );
+      if (!originOk) {
+        return jsonResponse(403, { error: "Origin is not permitted to post review comments" });
+      }
+
+      const target = await resolveLive(shareId);
+      if (!target) return jsonResponse(404, { error: "Live design share not found" });
+
+      const parsedBody = await readBoundedJsonBody(c.req.raw, MAX_LIVE_COMMENT_BODY_BYTES);
+      if (!parsedBody.ok) {
+        return jsonResponse(parsedBody.status, { error: parsedBody.error });
+      }
+      const clientKey = resolveClientKey(c.env.incoming);
+      const result = await submitLiveReviewComment(target, parsedBody.data, clientKey);
+      return jsonResponse(result.status, result.body);
+    });
+  }
 
   app.get("/s/:shareId/*", async (c) => {
     const method = c.req.method.toUpperCase();
@@ -201,10 +395,12 @@ function createRequestHandler(
     if (normalizedRel === "index.html" && info.size <= MAX_HTML_INLINE_BYTES) {
       const rawHtml = await readFile(file, "utf8").catch(() => null);
       if (rawHtml !== null) {
-        const html = patchEmbedShareIndexHtml(rawHtml);
+        const liveTarget = hostOptions.resolveLiveDesign ? await hostOptions.resolveLiveDesign(shareId) : null;
+        const patched = patchEmbedShareIndexHtml(rawHtml);
+        const html = liveTarget ? injectLiveReviewMeta(patched) : patched;
         const headers = baseSecurityHeaders({
           "Content-Type": "text/html; charset=utf-8",
-          "Content-Security-Policy": HTML_TOP_CSP,
+          "Content-Security-Policy": liveTarget ? HTML_DESIGN_SHARE_LIVE_CSP : HTML_TOP_CSP,
         });
         return new Response(method === "HEAD" ? null : html, { status: 200, headers });
       }
@@ -400,7 +596,14 @@ export async function createReportHubServer(options: ReportHubServerOptions): Pr
     createRequestHandler(
       shareId => resolveServingDirCached(root, shareId),
       renderHubIndex,
-      { host, bindHost, root, allowLanIndex: options.allowLanIndex === true, buildHash },
+      {
+        host,
+        bindHost,
+        root,
+        allowLanIndex: options.allowLanIndex === true,
+        buildHash,
+        resolveLiveDesign: shareId => resolveLiveDesignTarget(root, shareId),
+      },
     ),
   );
   actualPort = await listenOn(server, bindHost, port);

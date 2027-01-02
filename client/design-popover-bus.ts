@@ -19,6 +19,8 @@ interface SpaceDialogBusState {
   request: DialogRequest | null;
   seq: number;
   listeners: Map<() => void, DialogHostRegistration>;
+  graphOpeners: Set<(focusUid: string | null) => void>;
+  graphFallbackOpener: ((focusUid: string | null) => void) | null;
 }
 
 // Shared globally so the resident boot bundle, dialogs-chunk, and cockpit-chunk coordinate the same Space dialog host.
@@ -28,10 +30,43 @@ function getBus(): SpaceDialogBusState {
   const host = globalThis as unknown as Record<string, SpaceDialogBusState | undefined>;
   let bus = host[BUS_KEY];
   if (!bus) {
-    bus = { request: null, seq: 0, listeners: new Map() };
+    bus = { request: null, seq: 0, listeners: new Map(), graphOpeners: new Set(), graphFallbackOpener: null };
     host[BUS_KEY] = bus;
+  } else {
+    if (!bus.graphOpeners) bus.graphOpeners = new Set();
+    if (bus.graphFallbackOpener === undefined) bus.graphFallbackOpener = null;
   }
   return bus;
+}
+
+export function registerEntityGraphOpener(opener: (focusUid: string | null) => void): () => void {
+  const bus = getBus();
+  bus.graphOpeners.add(opener);
+  return () => {
+    bus.graphOpeners.delete(opener);
+  };
+}
+
+export function registerEntityGraphFallbackOpener(opener: (focusUid: string | null) => void): () => void {
+  const bus = getBus();
+  bus.graphFallbackOpener = opener;
+  return () => {
+    if (bus.graphFallbackOpener === opener) bus.graphFallbackOpener = null;
+  };
+}
+
+export function openEntityGraphOverlay(focusUid: string | null = null): boolean {
+  const bus = getBus();
+  const openers = [...bus.graphOpeners];
+  if (openers.length > 0) {
+    openers[openers.length - 1]!(focusUid);
+    return true;
+  }
+  if (bus.graphFallbackOpener) {
+    bus.graphFallbackOpener(focusUid);
+    return true;
+  }
+  return false;
 }
 
 function emit(): void {

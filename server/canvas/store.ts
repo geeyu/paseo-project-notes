@@ -1,5 +1,5 @@
 import { randomBytes } from "node:crypto";
-import { mkdir, readdir, readFile, stat } from "node:fs/promises";
+import { mkdir, readdir, readFile, realpath, stat } from "node:fs/promises";
 import path from "node:path";
 import pLimit from "p-limit";
 import {
@@ -74,6 +74,7 @@ export {
   initCanvas,
   refreshGuide,
   readManifest,
+  readManifestFromDir,
   writeManifest,
   type ManifestRead,
 } from "./store-core";
@@ -352,11 +353,17 @@ export async function listSlugs(root: string, designKey?: string, env?: Record<s
 
 // ---- Comments ----------------------------------------------------------------------------
 
-async function readCommentsFromDir(dir: string, slug: string): Promise<CommentsFile> {
+export async function readCommentsFromDir(dir: string, slug: string): Promise<CommentsFile> {
   const file = path.join(dir, COMMENTS_FILE);
   let text: string;
   try {
-    text = await readFile(file, "utf8");
+    // Reject symlinks escaping the design directory (P2-5 defense-in-depth).
+    const [dirReal, fileReal] = await Promise.all([realpath(dir), realpath(file)]);
+    const rel = path.relative(dirReal, fileReal);
+    if (!rel || rel.startsWith("..") || path.isAbsolute(rel)) {
+      throw new Error(`${slug}/${COMMENTS_FILE}: symlink escapes design directory`);
+    }
+    text = await readFile(fileReal, "utf8");
   } catch (error) {
     if (isMissing(error)) return EMPTY_COMMENTS;
     throw error;
@@ -370,6 +377,26 @@ export async function readComments(root: string, slug: string, designKey?: strin
   return readCommentsFromDir(designDir(root, slug, designKey, env), slug);
 }
 
+/** Reads, changes and writes comments.json directly inside a resolved design folder, serialized per design. */
+export function updateCommentsInDir<T>(
+  dir: string,
+  slug: string,
+  change: (file: CommentsFile) => { file: CommentsFile; result: T },
+  env?: Record<string, string | undefined>,
+  lockDataRoot?: string,
+): Promise<T> {
+  return withPathLock(externalLockFile(dir, "comments", env, lockDataRoot), async () => {
+    try {
+      await stat(path.join(dir, MANIFEST_FILE));
+    } catch (error) {
+      throw isMissing(error) ? new Error(`No design ${slug}`) : error;
+    }
+    const { file, result } = change(await readCommentsFromDir(dir, slug));
+    await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
+    return result;
+  });
+}
+
 /** Reads, changes and writes comments.json, one change at a time per design. */
 export function updateComments<T>(
   root: string,
@@ -378,21 +405,35 @@ export function updateComments<T>(
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<T> {
-  const dir = designDir(root, slug, designKey, env);
-  return withPathLock(externalLockFile(dir, "comments", env), async () => {
-    try {
-      await stat(path.join(dir, MANIFEST_FILE));
-    } catch (error) {
-      throw isMissing(error) ? new Error(`No design ${slug}`) : error;
-    }
-    const { file, result } = change(await readComments(root, slug, designKey, env));
-    await writeFileAtomic(path.join(dir, COMMENTS_FILE), `${JSON.stringify(commentsFileSchema.parse(file), null, 2)}\n`);
-    return result;
-  });
+  return updateCommentsInDir(designDir(root, slug, designKey, env), slug, change, env);
 }
 
 function newCommentId(): string {
   return `c-${randomBytes(6).toString("hex")}`;
+}
+
+export function addCommentInDir(
+  dir: string,
+  slug: string,
+  body: string,
+  anchor: Anchor,
+  now: number,
+  env?: Record<string, string | undefined>,
+  lockDataRoot?: string,
+  maxComments?: number,
+): Promise<Comment> {
+  return updateCommentsInDir(dir, slug, (file) => {
+    if (typeof maxComments === "number" && file.comments.length >= maxComments) {
+      const err = new Error(`Maximum comment limit (${maxComments}) reached for this design.`) as Error & { code?: string };
+      err.code = "COMMENTS_LIMIT_REACHED";
+      throw err;
+    }
+    const comment: Comment = { id: newCommentId(), number: file.nextNumber, body, anchor, status: "pending", createdAt: now };
+    return {
+      file: { ...file, nextNumber: file.nextNumber + 1, comments: [...file.comments, comment] },
+      result: comment,
+    };
+  }, env, lockDataRoot);
 }
 
 export function addComment(
@@ -404,13 +445,7 @@ export function addComment(
   designKey?: string,
   env?: Record<string, string | undefined>,
 ): Promise<Comment> {
-  return updateComments(root, slug, (file) => {
-    const comment: Comment = { id: newCommentId(), number: file.nextNumber, body, anchor, status: "pending", createdAt: now };
-    return {
-      file: { ...file, nextNumber: file.nextNumber + 1, comments: [...file.comments, comment] },
-      result: comment,
-    };
-  }, designKey, env);
+  return addCommentInDir(designDir(root, slug, designKey, env), slug, body, anchor, now, env);
 }
 
 function replaceComment(

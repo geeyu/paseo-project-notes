@@ -9,6 +9,7 @@ import { getClientChunk } from "./shared/ui-chunk";
 import { BOARD_TOOLS_CHUNK } from "./shared/generated/board-tools-chunk-manifest";
 import { COCKPIT_CHUNK } from "./shared/generated/cockpit-chunk-manifest";
 import { DIALOGS_CHUNK } from "./shared/generated/dialogs-chunk-manifest";
+import { ENTITY_GRAPH_CHUNK } from "./shared/generated/entity-graph-chunk-manifest";
 import { GALLERY_CHUNK } from "./shared/generated/gallery-chunk-manifest";
 import { PROMPT_CHUNK } from "./shared/generated/prompt-chunk-manifest";
 import { QUICK_CHUNK } from "./shared/generated/quick-chunk-manifest";
@@ -30,6 +31,7 @@ import {
   openDesignDialog as openBootDesignDialog,
   openLatestDesignDialog as openBootLatestDesignDialog,
   openTaskDialog as openBootTaskDialog,
+  registerEntityGraphFallbackOpener,
 } from "./client/design-popover-bus";
 import { disposeRuntimeSlots } from "./client/runtime-slots";
 import { createQuickStore } from "./client/quick-store";
@@ -141,6 +143,26 @@ export default function contribute(client: PluginClientContext) {
       );
     },
   });
+  const lazyEntityGraph = lazySurfaces(client, {
+    rpc: getClientChunk,
+    manifest: ENTITY_GRAPH_CHUNK,
+    label: () => t("boot.name"),
+    text: i18n,
+    portalError: id => id !== "EntityBacklinksPanel",
+    fallback: (id, props) => {
+      if (id === "EntityBacklinksPanel") return null;
+      return (
+        <LazyDialogLoadingFallback
+          portal
+          theme={props?.theme}
+          label={t("boot.name")}
+          open={props?.open}
+          onClose={props?.onClose}
+          onOpenChange={props?.onOpenChange}
+        />
+      );
+    },
+  });
   const lazyCockpit = lazySurfaces(client, { rpc: getClientChunk, manifest: COCKPIT_CHUNK, label: () => t("boot.name"), text: i18n });
   const lazyDialogs = lazySurfaces(client, {
     rpc: getClientChunk,
@@ -242,6 +264,9 @@ export default function contribute(client: PluginClientContext) {
     WorkspaceBinder: lazyDialogs("WorkspaceBinder"),
     ReparentPicker: lazyDialogs("ReparentPicker"),
     QuickManager: lazyDialogs("QuickManager"),
+    GlobalEntitySearchModal: lazyEntityGraph("GlobalEntitySearchModal"),
+    CrossTreeGraphModal: lazyEntityGraph("CrossTreeGraphModal"),
+    EntityBacklinksPanel: lazyEntityGraph("EntityBacklinksPanel"),
   };
   const LazyNotesSurface = lazy("notes");
   const NotesSurface = function NotesView(props: object) {
@@ -319,6 +344,12 @@ export default function contribute(client: PluginClientContext) {
   }));
 
   // Paseo 0.22 native actions: exposed in Settings → Shortcuts and bound directly to Command Center items.
+  own(registerEntityGraphFallbackOpener(focusUid => {
+    client.openScreen({
+      screenId: "notes",
+      params: { overlay: "graph", ...(focusUid ? { focusUid } : {}) },
+    });
+  }));
   own(i18n.localized(() => [
     client.addAction({ id: "open-notes", title: t("boot.openNotes"), icon: "NotebookPen", context: "global", run({ openScreen }) { openScreen({ screenId: "notes" }); } }),
     client.addCommandCenterItem({ id: "open-notes", action: "open-notes", keywords: ["notes", "tasks", "prompts", "ideas", t("boot.keywordBrand"), t("boot.keywordNotes")] }),
@@ -326,6 +357,10 @@ export default function contribute(client: PluginClientContext) {
     client.addCommandCenterItem({ id: "open-project-notes", action: "open-project-notes", keywords: ["notes", t("boot.keywordProjects"), t("boot.keywordTasks")] }),
     client.addAction({ id: "open-prompts", title: t("boot.promptsTitle"), icon: "Terminal", context: "agent", run({ agent, openScreen }) { openScreen({ screenId: "prompts", params: { agentId: agent.id } }); } }),
     client.addCommandCenterItem({ id: "open-prompts", action: "open-prompts", keywords: ["prompt", "prompts", t("boot.promptsTitle")] }),
+    client.addAction({ id: "open-entity-search", title: t("boot.openEntitySearch"), icon: "Search", context: "global", run({ openScreen }) { openScreen({ screenId: "notes", params: { overlay: "search" } }); } }),
+    client.addCommandCenterItem({ id: "open-entity-search", action: "open-entity-search", keywords: ["search", "find", "cmd+k", "entity", t("boot.openEntitySearch")] }),
+    client.addAction({ id: "open-entity-graph", title: t("boot.openEntityGraph"), icon: "Network", context: "global", run({ openScreen }) { openScreen({ screenId: "notes", params: { overlay: "graph" } }); } }),
+    client.addCommandCenterItem({ id: "open-entity-graph", action: "open-entity-graph", keywords: ["graph", "tree", "backlinks", t("boot.openEntityGraph")] }),
   ]));
   own(i18n.localized(() => client.addSlashCommand({ name: "notes", description: t("boot.notesDescription"), argumentHint: t("boot.notesArgument"), context: "workspace", async onSubmit(context) {
     if (!context.args.trim()) { context.workspaceLayout.open({ panelId: "project-notes" }); return; }
@@ -409,6 +444,7 @@ export default function contribute(client: PluginClientContext) {
       () => (lazyGallery as { dispose?: () => void }).dispose?.(),
       () => (lazySpaces as { dispose?: () => void }).dispose?.(),
       () => (lazyBoardTools as { dispose?: () => void }).dispose?.(),
+      () => (lazyEntityGraph as { dispose?: () => void }).dispose?.(),
       () => (lazyCockpit as { dispose?: () => void }).dispose?.(),
       () => (lazyDialogs as { dispose?: () => void }).dispose?.(),
       () => (lazyPrompt as { dispose?: () => void }).dispose?.(),

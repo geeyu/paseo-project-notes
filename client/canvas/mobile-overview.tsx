@@ -13,6 +13,8 @@ import {
   pendingChangeOf,
 } from "../../shared/canvas/view";
 import { deriveOverviewBanner } from "../../shared/canvas/workflow-presenter";
+import { formatEntityUid } from "../../shared/entity-graph";
+import { openEntityGraphOverlay } from "../design-popover-bus";
 import { fontSize, radius, space, toneColor } from "../kit";
 import { DecisionCard } from "./shared-views";
 
@@ -92,6 +94,11 @@ export function MobileOverview({
   const { goal, audience, inScope, outOfScope } = overviewContentOf(manifest);
   const baseline = workflow.activeBaseline;
   const version = workflow.workingVersion;
+  const dirSegments = view.directory ? view.directory.replace(/[\\/]+$/, "").split(/[\\/]/).filter(Boolean) : [];
+  const lastDirSeg = dirSegments.at(-1) ?? null;
+  const parentDirSeg = dirSegments.at(-2) ?? null;
+  const designKeyFromDir = lastDirSeg === view.slug && parentDirSeg && parentDirSeg !== "designs" ? parentDirSeg : lastDirSeg;
+  const designUid = designKeyFromDir && view.slug ? formatEntityUid("design", `${designKeyFromDir}/${view.slug}`) : null;
 
   const section = {
     gap: space.sm,
@@ -188,7 +195,7 @@ export function MobileOverview({
       {(() => {
         const hasMetaPills = Boolean(poolName || (taskLabels && taskLabels.length > 0));
         const linksEditable = Boolean(onEditLinks && (canEditLinks ?? !readOnly));
-        if (!hasMetaPills && !linksEditable) return null;
+        if (!hasMetaPills && !linksEditable && !designUid) return null;
         const pillsContent = (
           <>
             {poolName ? (
@@ -213,34 +220,80 @@ export function MobileOverview({
         );
         if (linksEditable) {
           return (
-            <Pressable
-              testID="mobile-overview-edit-links-btn"
-              accessibilityRole="button"
-              accessibilityLabel={t("metaEditLinks")}
-              onPress={onEditLinks}
-              style={({ pressed }) => ({
-                minHeight: 44,
-                flexDirection: "row",
-                alignItems: "center",
-                gap: space.sm,
-                paddingHorizontal: space.sm,
-                paddingVertical: space.xs,
-                borderRadius: radius.md,
-                borderWidth: 1,
-                borderColor: colors.border,
-                backgroundColor: pressed ? colors.surface2 : colors.surface1,
-              })}
-            >
-              <View testID={hasMetaPills ? "mobile-overview-meta-pills" : undefined} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-                {pillsContent}
-              </View>
-              <Icon name="Pencil" size={14} color={colors.foregroundMuted} />
-            </Pressable>
+            <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+              <Pressable
+                testID="mobile-overview-edit-links-btn"
+                accessibilityRole="button"
+                accessibilityLabel={t("metaEditLinks")}
+                onPress={onEditLinks}
+                style={({ pressed }) => ({
+                  flex: 1,
+                  minWidth: 0,
+                  minHeight: 44,
+                  flexDirection: "row",
+                  alignItems: "center",
+                  gap: space.sm,
+                  paddingHorizontal: space.sm,
+                  paddingVertical: space.xs,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                })}
+              >
+                <View testID={hasMetaPills ? "mobile-overview-meta-pills" : undefined} style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+                  {pillsContent}
+                </View>
+                <Icon name="Pencil" size={14} color={colors.foregroundMuted} />
+              </Pressable>
+              {designUid ? (
+                <Pressable
+                  testID="mobile-overview-open-graph-btn"
+                  accessibilityRole="button"
+                  accessibilityLabel={t("overviewOpenGraph")}
+                  onPress={() => { openEntityGraphOverlay(designUid); }}
+                  style={({ pressed }) => ({
+                    width: 44,
+                    height: 44,
+                    borderRadius: radius.md,
+                    borderWidth: 1,
+                    borderColor: colors.border,
+                    backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                    alignItems: "center",
+                    justifyContent: "center",
+                  })}
+                >
+                  <Icon name="Network" size={16} color={accentMark} />
+                </Pressable>
+              ) : null}
+            </View>
           );
         }
         return (
-          <View testID="mobile-overview-meta-pills" style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
-            {pillsContent}
+          <View style={{ flexDirection: "row", alignItems: "center", gap: space.xs }}>
+            <View testID="mobile-overview-meta-pills" style={{ flex: 1, minWidth: 0, flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 6 }}>
+              {pillsContent}
+            </View>
+            {designUid ? (
+              <Pressable
+                testID="mobile-overview-open-graph-btn"
+                accessibilityRole="button"
+                accessibilityLabel={t("overviewOpenGraph")}
+                onPress={() => { openEntityGraphOverlay(designUid); }}
+                style={({ pressed }) => ({
+                  width: 44,
+                  height: 44,
+                  borderRadius: radius.md,
+                  borderWidth: 1,
+                  borderColor: colors.border,
+                  backgroundColor: pressed ? colors.surface2 : colors.surface1,
+                  alignItems: "center",
+                  justifyContent: "center",
+                })}
+              >
+                <Icon name="Network" size={16} color={accentMark} />
+              </Pressable>
+            ) : null}
           </View>
         );
       })()}

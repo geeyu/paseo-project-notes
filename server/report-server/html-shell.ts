@@ -55,7 +55,8 @@ export function baseSecurityHeaders(extra?: Record<string, string>): Headers {
 }
 
 export function applySecurityHeaders(headers: Headers): void {
-  headers.set("Cache-Control", "no-store");
+  const isSse = (headers.get("Content-Type") ?? "").toLowerCase().startsWith("text/event-stream");
+  headers.set("Cache-Control", isSse ? "no-cache, no-store, no-transform" : "no-store");
   headers.set("X-Content-Type-Options", "nosniff");
   headers.set("Referrer-Policy", "no-referrer");
   if (!headers.has("Content-Security-Policy") && isActiveNonHtmlMime(headers.get("Content-Type"))) {
@@ -79,6 +80,11 @@ const HTML_CSP_BASE = [
 ];
 /** Top-level share page cannot be framed by any site; embedded artboard HTML may only be framed same-origin. */
 export const HTML_TOP_CSP = [...HTML_CSP_BASE, "frame-ancestors 'none'"].join("; ");
+/** Live LAN/Keyway design share page allows same-origin review comment API calls while keeping artboard iframes strictly isolated (`connect-src 'none'`). */
+export const HTML_DESIGN_SHARE_LIVE_CSP = [
+  ...HTML_CSP_BASE.map(d => (d === "connect-src 'none'" ? "connect-src 'self'" : d)),
+  "frame-ancestors 'none'",
+].join("; ");
 export const HTML_FRAME_CSP = [...HTML_CSP_BASE, "frame-ancestors 'self'"].join("; ");
 /** Design artboard HTML served under /s/<shareId>/designs/** runs in an opaque sandbox with scripts only. */
 export const HTML_DESIGN_ARTBOARD_CSP = [...HTML_CSP_BASE, "sandbox allow-scripts", "frame-ancestors 'self'"].join("; ");
@@ -121,6 +127,19 @@ export function patchEmbedShareIndexHtml(html: string): string {
   }
   out = out.replace(/location\.href\s*=\s*(["'])\.\.\/\.\.\/\1\s*;/g, 'location.replace("../../");');
   return out;
+}
+
+const LIVE_REVIEW_META = `<meta name="pn-live-review" content="1">`;
+
+/** Marks a hub-served design share page as live-review capable so mobile/desktop reviewers can post real-time annotations. */
+export function injectLiveReviewMeta(html: string): string {
+  const headOpen = html.search(/<head\b[^>]*>/i);
+  if (headOpen === -1) return html;
+  const headClose = html.search(/<\/head>/i);
+  const headSlice = headClose === -1 ? html.slice(headOpen) : html.slice(headOpen, headClose);
+  if (headSlice.includes('name="pn-live-review"') || headSlice.includes("name='pn-live-review'")) return html;
+  const insertAt = html.indexOf(">", headOpen) + 1;
+  return `${html.slice(0, insertAt)}\n${LIVE_REVIEW_META}${html.slice(insertAt)}`;
 }
 
 // i18n-ignore: static standalone 403 HTML page served without client i18n runtime

@@ -4,8 +4,10 @@ import { ScrollView } from "@getpaseo/plugin/client/ui";
 import { useQuery } from "@tanstack/react-query";
 import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { View } from "react-native";
-import { INBOX_PROJECT_ID, type BoardItem, type NoteKind } from "../shared/board";
+import { INBOX_PROJECT_ID, readTaskContextRpc, type BoardItem, type NoteKind } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDesignLabel } from "../shared/display-labels";
+import { parseDecisionEntityId, type EntityNode } from "../shared/entity-graph";
+import { parseDesignRef } from "../shared/links";
 import { currentLanguage } from "../shared/i18n";
 import { NO_REPO_ID, cancelQueuedRpc } from "../shared/launch";
 import { quickRef } from "../shared/quick";
@@ -58,6 +60,9 @@ export const BoardOverlays = memo(function BoardOverlays({
   const WorkspaceBinder = chunks?.WorkspaceBinder;
   const ReparentPicker = chunks?.ReparentPicker;
   const QuickManager = chunks?.QuickManager;
+  const GlobalEntitySearchModal = chunks?.GlobalEntitySearchModal;
+  const CrossTreeGraphModal = chunks?.CrossTreeGraphModal;
+  const EntityBacklinksPanel = chunks?.EntityBacklinksPanel;
   const data = useBoardData();
   const overlayStatus = useBoardOverlayStatus();
   const boardActions = useBoardActions();
@@ -90,7 +95,7 @@ export const BoardOverlays = memo(function BoardOverlays({
     editorChangedElsewhere, latestEditorItem, detailSpace, detailOnOpenSpace,
     openDetail, openCreate, createSubtask, openEditor, updateDraft, replaceEditor, closePrimary, cancelEditor,
     dismissPrimary, openDesignFocus, closeDesignFocus, openDesignCreate, closeDesignCreate, openPoolManager, closePoolManager,
-    openArchive, openExport, openQuickPrompts, openLaunch, openOnboarding, openDetailMenu, openConfirmPurge,
+    openArchive, openExport, openQuickPrompts, openLaunch, openOnboarding, openEntitySearch, openEntityGraph, openDetailMenu, openConfirmPurge,
     openMove, openReparent, openBindWorkspace, closeSub, setExternalOverlay,
   } = overlay;
 
@@ -98,6 +103,7 @@ export const BoardOverlays = memo(function BoardOverlays({
   const queryClient = usePluginQueryClient();
   const readDetailWorkflows = useRpc(workflowsReadRpc);
   const cancelQueuedCall = useRpc(cancelQueuedRpc);
+  const loadEntityTaskContext = useRpc(readTaskContextRpc);
 
   const [detailProfileId, setDetailProfileId] = useState<string | null>(null);
   const [cancellingDetail, setCancellingDetail] = useState(false);
@@ -121,6 +127,57 @@ export const BoardOverlays = memo(function BoardOverlays({
   const quickOpen = primary?.kind === "quickPrompts";
   const launchOverlay = primary?.kind === "launch" ? primary : null;
   const onboardingOpen = primary?.kind === "onboarding";
+  const entitySearchOpen = primary?.kind === "entitySearch";
+  const entityGraphOverlay = primary?.kind === "entityGraph" ? primary : null;
+
+  const openEntityNode = useCallback((node: EntityNode) => {
+    if (node.kind === "task") {
+      const matched = allItems.find(entry => entry.id === node.id && entry.deletedAt === null)
+        ?? allItems.find(entry => entry.id === node.id);
+      if (matched) { openDetail(matched); return; }
+      void loadEntityTaskContext({ itemId: node.id, projectId: node.meta.taskProjectId ?? INBOX_PROJECT_ID })
+        .then(res => {
+          if (res?.task) openDetail(res.task);
+          else setOperationError(t("board.operationFailed"));
+        })
+        .catch(err => {
+          setOperationError(err instanceof Error ? err.message : t("board.operationFailed"));
+        });
+      return;
+    }
+    if (node.kind === "design") {
+      const ref = parseDesignRef(node.id);
+      const key = node.meta.designKey ?? ref?.key ?? null;
+      const slug = node.meta.designSlug ?? ref?.slug ?? null;
+      const matched = rawDesigns.find(d => d.key === key && d.slug === slug);
+      if (matched) { openDesignEntry(matched); return; }
+      if (key && slug) openDesignFocus({ designKey: key, slug, artboardId: null, reportId: null }, false);
+      return;
+    }
+    if (node.kind === "decision") {
+      const parsedDec = parseDecisionEntityId(node.id);
+      const key = node.meta.designKey ?? parsedDec?.key ?? null;
+      const slug = node.meta.designSlug ?? parsedDec?.slug ?? null;
+      if (key && slug) {
+        const matched = rawDesigns.find(d => d.key === key && d.slug === slug);
+        if (matched) { openDesignEntry(matched, null, null); return; }
+        openDesignFocus({ designKey: key, slug, artboardId: null, reportId: null }, false);
+      }
+      return;
+    }
+    if (node.kind === "space") {
+      const wsId = node.meta.workspaceId ?? node.id;
+      if (wsId) {
+        boardActions.openWorkspace(wsId);
+      } else {
+        switchView("spaces");
+      }
+      return;
+    }
+    if (node.kind === "prompt") {
+      openPromptsScreen(node.title);
+    }
+  }, [allItems, boardActions, loadEntityTaskContext, openDesignEntry, openDesignFocus, openDetail, openPromptsScreen, rawDesigns, setOperationError, switchView]);
 
   const boardMenuOpen = sub?.kind === "actionMenu" && sub.menu === "board";
   const viewMenuOpen = sub?.kind === "actionMenu" && sub.menu === "view";
@@ -259,6 +316,10 @@ export const BoardOverlays = memo(function BoardOverlays({
     { key: "select", section: t("board.sectionTools"), label: hasSelection ? t("library.cancelSelect") : t("library.select"), icon: "CheckSquare", onPress: () => setSelectedIds(current => (current ? null : new Set())) },
   ] : [];
   const menuActions: MenuAction[] = [
+    ...(compact ? [
+      { key: "entity-search", section: t("board.sectionTools"), label: t("entityGraph.searchTrigger"), icon: "Search", onPress: openEntitySearch },
+      { key: "entity-graph", section: t("board.sectionTools"), label: t("entityGraph.graphTrigger"), icon: "Network", onPress: () => openEntityGraph(null) },
+    ] : []),
     ...archiveMenus,
     ...(compact ? [{ key: "prompts", section: t("board.sectionTools"), label: `${t("boot.promptsTitle")} (${promptCount})`, icon: KIND_ICONS.prompt, onPress: openPromptsScreen }] : []),
     ...(hasServices ? [{ key: "quick-prompts", section: t("board.sectionTools"), label: t("quick.managerTitle"), icon: "Zap", onPress: openQuickPrompts }] : []),
@@ -324,6 +385,9 @@ export const BoardOverlays = memo(function BoardOverlays({
         onPromote={stablePromote}
         onDemote={stableDemote}
         onNestedOverlayChange={setDetailNestedOpen}
+        EntityBacklinksPanel={EntityBacklinksPanel}
+        onOpenEntityNode={openEntityNode}
+        onOpenEntityGraph={uid => openEntityGraph(uid)}
       />
     );
   };
@@ -551,6 +615,30 @@ export const BoardOverlays = memo(function BoardOverlays({
           item={allItems.find(item => itemKey(item) === itemKey(launchOverlay.item)) ?? launchOverlay.item}
           open={true}
           onOpenChange={open => { if (!open) closePrimary(false); }}
+        />
+      ) : null}
+      {entitySearchOpen && GlobalEntitySearchModal ? (
+        <GlobalEntitySearchModal
+          theme={theme}
+          hostId={hostId}
+          open={true}
+          compact={compact}
+          poolId={filters.poolId}
+          onClose={() => closePrimary(false)}
+          onSelectNode={openEntityNode}
+          onInspectGraph={node => openEntityGraph(node.uid)}
+        />
+      ) : null}
+      {entityGraphOverlay !== null && CrossTreeGraphModal ? (
+        <CrossTreeGraphModal
+          theme={theme}
+          hostId={hostId}
+          open={true}
+          compact={compact}
+          initialFocusUid={entityGraphOverlay.focusUid}
+          poolId={filters.poolId}
+          onClose={() => closePrimary(false)}
+          onOpenNode={openEntityNode}
         />
       ) : null}
 

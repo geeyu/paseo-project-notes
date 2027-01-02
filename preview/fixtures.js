@@ -3442,6 +3442,215 @@ export async function call(method, input) {
     case "project-notes.composer.capabilities":
       return { steerableProviders: [], slashSteerableProviders: [] };
 
+    case "project-notes.entity.search": {
+      const q = String(input?.query ?? "").trim().toLowerCase();
+      const kinds = Array.isArray(input?.kinds) && input.kinds.length ? new Set(input.kinds) : null;
+      const poolFilter = input?.poolId || null;
+      const resolvePoolName = (pid) =>
+        taxonomy.pools.find(p => p.id === pid)?.name
+        ?? projects.find(p => p.id === pid)?.name
+        ?? "";
+      const nodes = [];
+      for (const board of boards.values()) {
+        for (const item of board.items) {
+          if (item.deletedAt) continue;
+          const poolId = item.poolId ?? (item.projectId !== "__inbox__" ? item.projectId : null);
+          nodes.push({
+            uid: `task:${item.id}`,
+            kind: "task",
+            id: item.id,
+            title: item.title,
+            subtitle: resolvePoolName(poolId ?? item.projectId),
+            snippet: (item.autoSummary || item.body || "").slice(0, 140),
+            status: item.status,
+            poolId,
+            poolName: resolvePoolName(poolId ?? item.projectId) || null,
+            parentUid: item.parentId ? `task:${item.parentId}` : null,
+            updatedAt: item.updatedAt,
+            meta: { taskProjectId: item.projectId, pinned: item.pinned, priority: item.priority, workType: item.workType },
+          });
+        }
+      }
+      for (const d of previewDesigns) {
+        const ref = `${d.key}/${d.slug}`;
+        const dPoolId = d.poolId ?? (d.projectId && d.projectId !== "__inbox__" ? d.projectId : null);
+        nodes.push({
+          uid: `design:${ref}`,
+          kind: "design",
+          id: ref,
+          title: d.title,
+          subtitle: d.workingVersion || "v1.0",
+          snippet: d.description || "",
+          status: d.lifecycleState || d.workflow?.state || "drafting",
+          poolId: dPoolId,
+          poolName: d.poolName ?? (dPoolId ? resolvePoolName(dPoolId) : null),
+          parentUid: d.noteId ? `task:${d.noteId}` : null,
+          updatedAt: d.updatedAt || d.createdAt || new Date(NOW).toISOString(),
+          meta: { designKey: d.key, designSlug: d.slug, workingVersion: d.workingVersion || "v1.0", versionCount: d.versionCount || 2, branchCount: d.branchCount || 1 },
+        });
+        const wf = d.workflow;
+        for (const dec of wf?.decisions ?? []) {
+          nodes.push({
+            uid: `decision:${ref}#${dec.id}`,
+            kind: "decision",
+            id: `${ref}#${dec.id}`,
+            title: dec.title,
+            subtitle: d.title,
+            status: dec.status,
+            poolId: dPoolId,
+            poolName: d.poolName ?? (dPoolId ? resolvePoolName(dPoolId) : null),
+            parentUid: `design:${ref}`,
+            updatedAt: dec.resolvedAt || dec.createdAt || d.updatedAt || new Date(NOW).toISOString(),
+            meta: { designKey: d.key, designSlug: d.slug, decisionId: dec.id, userLockedState: dec.status === "resolved" },
+          });
+        }
+      }
+      for (const sp of previewSpaces) {
+        const entry = sp.entry || sp;
+        const wsId = entry.workspaceId;
+        if (!wsId) continue;
+        nodes.push({
+          uid: `space:${wsId}`,
+          kind: "space",
+          id: wsId,
+          title: entry.title || wsId,
+          subtitle: resolvePoolName(entry.poolId ?? entry.projectId),
+          status: entry.state === "archived" ? "archived" : "active",
+          poolId: entry.poolId ?? entry.projectId ?? null,
+          poolName: resolvePoolName(entry.poolId ?? entry.projectId) || null,
+          parentUid: null,
+          updatedAt: entry.updatedAt || new Date(NOW).toISOString(),
+          meta: { workspaceId: wsId, agentId: sp.pages?.[0]?.agentId ?? null, archived: entry.state === "archived" },
+        });
+      }
+      for (const pr of previewPromptsFile.prompts) {
+        if (pr.deletedAt) continue;
+        nodes.push({
+          uid: `prompt:${pr.id}`,
+          kind: "prompt",
+          id: pr.id,
+          title: pr.title,
+          snippet: (pr.body || "").slice(0, 140),
+          status: "active",
+          poolId: null,
+          poolName: null,
+          parentUid: null,
+          updatedAt: pr.updatedAt,
+          meta: { pinned: pr.pinned, tags: pr.tags },
+        });
+      }
+      const filtered = nodes.filter(n => {
+        if (kinds && !kinds.has(n.kind)) return false;
+        if (poolFilter && n.poolId !== poolFilter) return false;
+        if (!q) return true;
+        return `${n.title}\n${n.subtitle || ""}\n${n.snippet || ""}\n${n.status}`.toLowerCase().includes(q);
+      });
+      return { query: input?.query ?? "", tookMs: 1.8, total: filtered.length, items: filtered.slice(0, input?.limit ?? 40) };
+    }
+
+    case "project-notes.entity.graph": {
+      const searchRes = await call("project-notes.entity.search", { query: "", limit: 100, poolId: input?.poolId ?? null });
+      const allNodes = searchRes.items;
+      const tasks = allNodes.filter(n => n.kind === "task").map(node => ({
+        node,
+        depth: node.parentUid ? 1 : 0,
+        parentUid: node.parentUid ?? null,
+        childCount: allNodes.filter(c => c.kind === "task" && c.parentUid === node.uid).length,
+        linkedSpaceUids: previewSpaces.filter(s => (s.tasks || []).some(t => t.itemId === node.id)).map(s => `space:${(s.entry || s).workspaceId}`),
+        linkedDesignUids: previewDesigns.filter(d => d.noteId === node.id || (d.taskIds || []).includes(node.id)).map(d => `design:${d.key}/${d.slug}`),
+      }));
+      const spaces = allNodes.filter(n => n.kind === "space").map(node => {
+        const sp = previewSpaces.find(s => (s.entry || s).workspaceId === node.id);
+        const entry = sp?.entry || sp;
+        return {
+          node,
+          archived: entry?.state === "archived",
+          agentId: sp?.pages?.[0]?.agentId ?? null,
+          linkedTaskUids: (sp?.tasks || []).map(t => `task:${t.itemId}`),
+          linkedDesignUids: previewDesigns.filter(d => d.workspaceId === node.id).map(d => `design:${d.key}/${d.slug}`),
+        };
+      });
+      const designs = allNodes.filter(n => n.kind === "design").map(node => {
+        const d = previewDesigns.find(x => `${x.key}/${x.slug}` === node.id);
+        return {
+          node,
+          versionCount: d?.versionCount || 2,
+          branchCount: d?.branchCount || 1,
+          currentVersionId: "v1",
+          primaryVersionId: "v1",
+          versions: [
+            { id: "v1", label: d?.activeBaseline || "v1.0", branch: "main", parentId: null, isCurrent: true, isPrimary: true, baselineVersion: d?.activeBaseline || "v1.0", createdAt: node.updatedAt },
+          ],
+          decisions: allNodes.filter(x => x.kind === "decision" && x.parentUid === node.uid),
+          linkedTaskUids: d?.noteId ? [`task:${d.noteId}`] : [],
+          linkedSpaceUids: d?.workspaceId ? [`space:${d.workspaceId}`] : [],
+        };
+      });
+      const edges = [];
+      for (const d of designs) {
+        for (const tUid of d.linkedTaskUids) edges.push({ id: `dt:${d.node.uid}->${tUid}`, relation: "design_task", fromUid: d.node.uid, toUid: tUid, role: "primary", mutable: true });
+        for (const sUid of d.linkedSpaceUids) edges.push({ id: `ds:${d.node.uid}->${sUid}`, relation: "design_space", fromUid: d.node.uid, toUid: sUid, role: null, mutable: true });
+      }
+      for (const s of spaces) {
+        for (const tUid of s.linkedTaskUids) edges.push({ id: `st:${s.node.uid}->${tUid}`, relation: "space_task", fromUid: s.node.uid, toUid: tUid, role: null, mutable: true });
+      }
+      return { focusUid: input?.focusUid ?? null, nodes: allNodes, edges, trees: { tasks, spaces, designs }, generatedAt: new Date(NOW).toISOString() };
+    }
+
+    case "project-notes.entity.backlinks": {
+      const graph = await call("project-notes.entity.graph", { focusUid: input?.uid ?? null });
+      const byUid = new Map(graph.nodes.map(n => [n.uid, n]));
+      const node = byUid.get(input?.uid) ?? null;
+      const incoming = graph.edges.filter(e => e.toUid === input?.uid && byUid.has(e.fromUid)).map(edge => ({ edge, node: byUid.get(edge.fromUid) }));
+      const outgoing = graph.edges.filter(e => e.fromUid === input?.uid && byUid.has(e.toUid)).map(edge => ({ edge, node: byUid.get(edge.toUid) }));
+      const allPeers = [...incoming, ...outgoing].map(x => x.node);
+      return {
+        node,
+        incoming,
+        outgoing,
+        counts: {
+          total: allPeers.length,
+          task: allPeers.filter(n => n.kind === "task").length,
+          design: allPeers.filter(n => n.kind === "design").length,
+          space: allPeers.filter(n => n.kind === "space").length,
+          decision: allPeers.filter(n => n.kind === "decision").length,
+          prompt: allPeers.filter(n => n.kind === "prompt").length,
+        },
+      };
+    }
+
+    case "project-notes.entity.timeline":
+      return {
+        items: [
+          {
+            id: "ev-preview-1",
+            uid: input?.uid ?? "task:preview",
+            kind: "task",
+            eventType: "task.summary",
+            actor: "agent",
+            title: pick("Verified FTS5 search & cross-tree backlinks", "完成 FTS5 全局检索与跨树反链校验"),
+            timestamp: minutes(12),
+            source: "task_summary",
+            branch: "feat/v026",
+            commit: "28aeb1b",
+          },
+          {
+            id: "ev-preview-2",
+            uid: input?.uid ?? "task:preview",
+            kind: "decision",
+            eventType: "decision.resolved",
+            actor: "user",
+            title: pick("Unified EntityNode projection over separated storage", "保留分库 + 上层统一 EntityNode 投影"),
+            timestamp: hours(2),
+            source: "design_decision",
+            locked: true,
+          },
+        ],
+      };
+
+    case "project-notes.entity.link":
+      return { ok: true };
+
     default:
       throw new Error(pick(`Unmocked preview RPC: ${method}`, `未模拟的 RPC：${method}`));
   }

@@ -26,6 +26,35 @@ CREATE TABLE IF NOT EXISTS task_summaries (
 CREATE INDEX IF NOT EXISTS idx_task_summaries_task_created ON task_summaries(task_id, created_at DESC);
 `;
 
+export const ENTITIES_FTS_DDL = `
+CREATE TABLE IF NOT EXISTS entity_index_meta (
+  uid TEXT PRIMARY KEY,
+  kind TEXT NOT NULL CHECK(kind IN ('task', 'design', 'space', 'decision', 'prompt')),
+  entity_id TEXT NOT NULL,
+  title TEXT NOT NULL,
+  subtitle TEXT NOT NULL DEFAULT '',
+  snippet TEXT NOT NULL DEFAULT '',
+  status TEXT NOT NULL DEFAULT '',
+  pool_id TEXT,
+  parent_uid TEXT,
+  meta_json TEXT NOT NULL DEFAULT '{}',
+  content_hash TEXT NOT NULL,
+  updated_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_entity_index_kind_updated ON entity_index_meta(kind, updated_at DESC);
+CREATE INDEX IF NOT EXISTS idx_entity_index_pool ON entity_index_meta(pool_id) WHERE pool_id IS NOT NULL;
+
+CREATE VIRTUAL TABLE IF NOT EXISTS entities_fts USING fts5(
+  uid UNINDEXED,
+  kind UNINDEXED,
+  title,
+  body,
+  tags,
+  tokenize = 'trigram'
+);
+`;
+
 export const SCHEMA_V2_SQL = `
 CREATE TABLE IF NOT EXISTS schema_meta (
   key TEXT PRIMARY KEY,
@@ -324,4 +353,4 @@ CREATE TABLE IF NOT EXISTS domain_events (
 
 CREATE INDEX IF NOT EXISTS idx_domain_events_agg ON domain_events(aggregate_type, aggregate_id, seq DESC);
 CREATE INDEX IF NOT EXISTS idx_domain_events_type ON domain_events(event_type, seq DESC);
-`;
+${ENTITIES_FTS_DDL}`;

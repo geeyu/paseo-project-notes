@@ -44,7 +44,9 @@ export type PrimaryOverlay =
   | { kind: "export"; preset: ExportPreset | null }
   | { kind: "quickPrompts" }
   | { kind: "launch"; item: BoardItem }
-  | { kind: "onboarding" };
+  | { kind: "onboarding" }
+  | { kind: "entitySearch" }
+  | { kind: "entityGraph"; focusUid: string | null };
 
 /**
  * Slot 2 (Sub): transient menus, confirmations, and pickers that can stack above either the board

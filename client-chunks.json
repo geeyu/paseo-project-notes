@@ -54,6 +54,12 @@
     "api": 1
   },
   {
+    "name": "entity-graph",
+    "entry": "entity-graph-chunk.client.tsx",
+    "manifest": "ENTITY_GRAPH_CHUNK",
+    "api": 1
+  },
+  {
     "name": "cockpit",
     "entry": "cockpit-chunk.client.tsx",
     "manifest": "COCKPIT_CHUNK",

@@ -1,4 +1,5 @@
 import { deriveShareCompareVerdict } from "../../../shared/canvas/workflow-presenter";
+import { createShareLiveReview } from "./live-review";
 import { escapeShareHtml, renderMarkdownToHtml } from "./markdown";
 import {
   boardIndexOf,
@@ -111,6 +112,12 @@ export function createShareDeckStage(deps: ShareDeckStageDeps): ShareDeckStageCo
   let pendingDeckAnchor: string | null = null;
   let pendingDeckAnchorUntil = 0;
 
+  const liveReview = createShareLiveReview({
+    boards,
+    label,
+    reapplyCommentFilter: () => applyCommentFilter(commentFilter),
+  });
+
   function currentBoard(): ShareBoardMeta | null {
     const idx = boardIndexOf(boards, state.boardId);
     return idx >= 0 ? boards[idx]! : null;
@@ -214,6 +221,7 @@ export function createShareDeckStage(deps: ShareDeckStageDeps): ShareDeckStageCo
       pendingDeckAnchorUntil = Date.now() + 1800;
     }
     state.boardId = id;
+    liveReview.syncBoardSelection(id);
     deps.markActive();
     deps.updateMobileBar();
     if (typeof card.scrollIntoView === "function") {
@@ -365,6 +373,7 @@ export function createShareDeckStage(deps: ShareDeckStageDeps): ShareDeckStageCo
     if (idx < 0) return;
     const board = boards[idx]!;
     state.boardId = id;
+    liveReview.syncBoardSelection(id);
     singleZoomCustom = null;
     deps.showView("board");
     if (board.isImage && stageImage) {
@@ -518,6 +527,7 @@ export function createShareDeckStage(deps: ShareDeckStageDeps): ShareDeckStageCo
   function toggleComments(): void {
     if (!commentsDrawer) return;
     commentsDrawer.hidden = !commentsDrawer.hidden;
+    if (!commentsDrawer.hidden) liveReview.syncBoardSelection(state.boardId);
     commentsToggle?.classList.toggle("active", !commentsDrawer.hidden);
   }
 
@@ -775,11 +785,12 @@ export function createShareDeckStage(deps: ShareDeckStageDeps): ShareDeckStageCo
       for (const board of boards) syncCardZoomButton(board.id);
       syncMobileZoomLabel();
       rerenderActiveCompareReport();
+      liveReview.syncLang();
     },
     toggleSidebar,
     toggleComments,
     applyCommentFilter,
-    hasCommentsDrawer: () => Boolean(commentsDrawer),
+    hasCommentsDrawer: () => Boolean(commentsDrawer && (!commentsToggle || !commentsToggle.hidden)),
     containsCommentTarget: (el) => Boolean(commentsDrawer && commentsDrawer.contains(el)),
     hideDrawersOnNav,
     closeDrawers,

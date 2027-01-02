@@ -1175,6 +1175,10 @@ describe("Wave 2 B2a domain invariants, CQRS projections, services, and Transact
         ["project-notes", "designs", "host-c"],
         ["project-notes", "design", "host-c"],
         ["project-notes", "canvas-design", "host-c"],
+        ["project-notes", "entity-search", "host-c"],
+        ["project-notes", "entity-backlinks", "host-c"],
+        ["project-notes", "entity-graph", "host-c"],
+        ["project-notes", "entity-timeline", "host-c"],
       ]);
       // Confirm prefix keys match gallery (`designs`), task design card (`design`), and canvas (`canvas-design`)
       expect(queryKeys.designs("host-c").slice(0, 3)).toEqual(["project-notes", "designs", "host-c"]);

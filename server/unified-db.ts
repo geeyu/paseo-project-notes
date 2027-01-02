@@ -6,7 +6,7 @@ import { LRUCache } from "lru-cache";
 import PQueue from "p-queue";
 import { linkEdgeId, parseDesignRef } from "../shared/links";
 import { INBOX_PROJECT_ID } from "../shared/schema";
-import { SCHEMA_V2_SQL, SQLITE_SCHEMA_VERSION, TASK_SUMMARIES_DDL } from "./db/schema-v2";
+import { ENTITIES_FTS_DDL, SCHEMA_V2_SQL, SQLITE_SCHEMA_VERSION, TASK_SUMMARIES_DDL } from "./db/schema-v2";
 import { DB_FILENAME, PLUGIN_ID, defaultStorageRoot, pluginDataRoot } from "./store/schema";
 
 /** Single unified SQLite WAL v2 database shared across every store (`boards.sqlite`). */
@@ -184,8 +184,9 @@ export function initSchemaV2(entry: UnifiedDbEntry): void {
     ).run(String(SQLITE_SCHEMA_VERSION), nowIso);
     db.exec(`PRAGMA user_version = ${SQLITE_SCHEMA_VERSION};`);
   } else {
-    // Idempotently ensure additive v2 tables (e.g. `task_summaries`) exist on already-initialized databases.
+    // Idempotently ensure additive v2 tables (`task_summaries`, `entity_index_meta`, `entities_fts`) exist on initialized DBs.
     db.exec(TASK_SUMMARIES_DDL);
+    db.exec(ENTITIES_FTS_DDL);
   }
   migrateDesignRecordsSchema(db);
   entry.schemaReady = true;

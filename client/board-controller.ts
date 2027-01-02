@@ -41,6 +41,7 @@ import {
   selectedItemsOf, splitItems, syncStateOf, unavailableText, type BoardView,
 } from "./board-selectors";
 import { DESIGN_BATCH, useDesignStatus } from "./design";
+import { registerEntityGraphOpener } from "./design-popover-bus";
 import type { Editor } from "./editor-draft";
 import { copyShareUrl, displayShareUrl } from "./share-url";
 import { LIVE_PHASES, launchEntries, primaryLaunch } from "./launch-status";
@@ -317,7 +318,10 @@ export function useBoardController({
     };
   }, [wbPatch, wbResetFilters, wbSwitchView, wbSetSearch, wbStore]);
 
-  const openPromptsScreen = useCallback(() => openPromptScreen(hostBridge), [hostBridge]);
+  const openPromptsScreen = useCallback((query?: string | null) => {
+    const clean = typeof query === "string" ? query.trim() : "";
+    openPromptScreen(hostBridge, clean ? { query: clean } : undefined);
+  }, [hostBridge]);
   const openSpaceCockpitEntry = useCallback((opts?: { tab?: "space" | "global"; workspaceId?: string | null }) => {
     openSpaceCockpit(hostBridge, opts?.workspaceId
       ? { tab: opts.tab ?? "space", workspaceId: opts.workspaceId, poolId: wb.poolId }
@@ -691,6 +695,9 @@ export function useBoardController({
       openQuickPrompts: () => { setQuickError(null); dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "quickPrompts" } }); },
       openLaunch: (item: BoardItem) => dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "launch", item } }),
       openOnboarding: () => dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "onboarding" } }),
+      openEntitySearch: () => dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "entitySearch" } }),
+      openEntityGraph: (focusUid: string | null = null) =>
+        dispatchOverlay({ type: "OPEN_PRIMARY", overlay: { kind: "entityGraph", focusUid } }),
       openBoardMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "board" } }),
       openViewMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "view" } }),
       openDetailMenu: () => dispatchOverlay({ type: "OPEN_SUB", overlay: { kind: "actionMenu", menu: "detail" } }),
@@ -916,6 +923,28 @@ export function useBoardController({
       }
     });
   }, [showUndoToast, updateDesignMeta, queryClient, hostId, toast]);
+
+  const appliedOverlayNav = useRef<unknown>(null);
+  useEffect(() => {
+    if (!params || appliedOverlayNav.current === params) return;
+    const rawOverlay = typeof (params as { overlay?: unknown }).overlay === "string"
+      ? (params as { overlay: string }).overlay
+      : null;
+    if (!rawOverlay) return;
+    appliedOverlayNav.current = params;
+    if (rawOverlay === "search") {
+      overlayOps.openEntitySearch();
+    } else if (rawOverlay === "graph") {
+      const focus = typeof (params as { focusUid?: unknown }).focusUid === "string"
+        ? (params as { focusUid: string }).focusUid
+        : null;
+      overlayOps.openEntityGraph(focus);
+    }
+  }, [params, overlayOps]);
+
+  useEffect(() => registerEntityGraphOpener(uid => {
+    overlayOps.openEntityGraph(uid);
+  }), [overlayOps]);
 
   const detailSpace = useMemo(() => {
     if (!sheetItem) return null;

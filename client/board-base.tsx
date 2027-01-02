@@ -202,7 +202,7 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
   const {
     primary, sub, shortcutsBlocked, activePeekKey,
     openDetail, openCreate, createSubtask, openDesignCreate, openPoolManager, openArchive,
-    openExport, openQuickPrompts, openOnboarding,
+    openExport, openQuickPrompts, openOnboarding, openEntitySearch, openEntityGraph,
     openBoardMenu, openViewMenu, openCardMenu, openDesignCardMenu, openMove, setExternalOverlay,
   } = overlay;
 
@@ -529,6 +529,7 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
     instantStartSpace,
     openDetail,
     openDesignEntry,
+    openEntitySearch,
     setFilterBarOpen,
     resetViewFilters,
   });
@@ -788,6 +789,8 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
   const hasSheetOpen = primary?.kind === "detail" || primary?.kind === "editor";
   const doneCount = useMemo(() => activeItems.filter(item => isWorkItem(item) && item.status === "done").length, [activeItems]);
   const desktopMenuActions: MenuAction[] = [
+    { key: "entity-search", section: t("board.sectionTools"), label: `${t("entityGraph.searchTrigger")} (⌘K)`, icon: "Search", onPress: openEntitySearch },
+    { key: "entity-graph", section: t("board.sectionTools"), label: t("entityGraph.graphTrigger"), icon: "Network", onPress: () => openEntityGraph(null) },
     { key: "archive", section: t("board.sectionArchive"), label: t("board.completed"), icon: "Archive", hint: t("boardShell.kindCount", { count: doneCount }), onPress: () => openArchive("done") },
     { key: "trash", section: t("board.sectionArchive"), label: t("board.trash"), icon: "Trash2", tone: "danger" as const, hint: trashCount ? t("board.recoverableCount", { count: trashCount }) : t("board.empty"), onPress: () => openArchive("trash") },
     { key: "prompts", section: t("board.sectionTools"), label: `${t("boot.promptsTitle")} (${promptCount})`, icon: KIND_ICONS.prompt, onPress: openPromptsScreen },
@@ -826,6 +829,8 @@ function BoardContent({ theme, chunks }: { theme: PluginTheme; chunks?: Partial<
         createDisabled={createDisabled}
         onCreate={handleCreate}
         onOpenMore={compact ? openBoardMenu : () => setDesktopMoreOpen(open => !open)}
+        onOpenEntitySearch={openEntitySearch}
+        onOpenEntityGraph={() => openEntityGraph(null)}
         boardLayout={boardLayout}
         onChangeBoardLayout={setBoardLayout}
       />

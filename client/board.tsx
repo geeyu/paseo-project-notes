@@ -1,6 +1,9 @@
 import { ArchivePanel } from "./archive";
 import { NotesSurfaceBase, type NotesSurfaceBaseProps } from "./board-base";
 import type { BoardLazyChunks } from "./board-chunks";
+import { CrossTreeGraphModal } from "./entity/cross-tree-graph-modal";
+import { EntityBacklinksPanel } from "./entity/entity-backlinks-panel";
+import { GlobalEntitySearchModal } from "./entity/global-entity-search-modal";
 import { DesignGallery } from "./design-gallery";
 import { DesignCanvasOverlayHost, DesignCardMenu, NewDesignDialog } from "./design-gallery-dialogs";
 import { DetailMarkButtons, NoteDetail } from "./detail";
@@ -34,6 +37,9 @@ const STATIC_BOARD_CHUNKS: BoardLazyChunks = {
   WorkspaceBinder,
   ReparentPicker,
   QuickManager,
+  GlobalEntitySearchModal,
+  CrossTreeGraphModal,
+  EntityBacklinksPanel,
 };
 
 /**

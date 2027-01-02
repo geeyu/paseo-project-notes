@@ -2,7 +2,7 @@ import path from "node:path";
 import chokidar, { type FSWatcher } from "chokidar";
 
 /** How long a burst of file events settles before the version is read. */
-const DEBOUNCE_MS = 200;
+const DEBOUNCE_MS = 100;
 /** Healthy fallback poll interval when chokidar is watching normally. */
 const HEALTHY_RECHECK_MS = 30_000;
 /** Fast fallback poll interval when chokidar reports an error or no dirs are watched. */
@@ -168,7 +168,7 @@ function start(spec: WatchSpec, dirs: readonly string[]): Entry {
       const watcher = chokidar.watch([...dirs], {
         ignoreInitial: true,
         ignored: makeIgnored(dirs),
-        awaitWriteFinish: { stabilityThreshold: 120, pollInterval: 40 },
+        awaitWriteFinish: { stabilityThreshold: 60, pollInterval: 30 },
       });
       watcher.on("all", () => {
         if (entry.problem !== null) {

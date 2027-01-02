@@ -9,7 +9,7 @@
  *   5. Code-scale telemetry report (AC-E3)
  */
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createRequire } from "node:module";
 import { homedir, tmpdir } from "node:os";
@@ -18,6 +18,8 @@ import { fileURLToPath } from "node:url";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
 const skipVisual = process.argv.includes("--skip-visual");
+const shotsIdx = process.argv.indexOf("--screenshots-dir");
+const screenshotsDir = shotsIdx >= 0 && process.argv[shotsIdx + 1] ? path.resolve(process.argv[shotsIdx + 1]) : null;
 
 function countLines(dir) {
   let total = 0;
@@ -93,20 +95,65 @@ function runDoctorCliStep() {
     }
   }
   const isolatedHome = mkdtempSync(path.join(tmpdir(), "pn-accept-doctor-"));
+  const cliEnv = { ...process.env, PASEO_HOME: isolatedHome };
+  const runCli = (args) => {
+    const res = spawnSync("node", [cliBin, ...args, "--json"], { cwd: root, encoding: "utf8", env: cliEnv });
+    if (res.status !== 0) throw new Error(`notes ${args.join(" ")} failed: ${res.stderr || res.stdout}`);
+    return JSON.parse(res.stdout);
+  };
   try {
-    const res = spawnSync("node", [cliBin, "doctor", "--json"], {
-      cwd: root,
-      encoding: "utf8",
-      env: { ...process.env, PASEO_HOME: isolatedHome },
-    });
-    if (res.status !== 0) {
-      console.error(res.stderr || res.stdout);
-      console.log(`--- [FAIL] ${name} ---`);
-      return { name, ok: false, ms: Date.now() - start };
-    }
-    const parsed = JSON.parse(res.stdout);
-    const ok = parsed && parsed.passed === true && parsed.summary?.fail === 0;
-    console.log(`Doctor JSON verified: passed=${parsed.passed}, checks=${parsed.checks?.length ?? 0}`);
+    // Seed real multi-entity workspace so all 12 doctor invariants & entity reconcile execute against live rows.
+    const proj = runCli(["project", "create", "--name", "Acceptance Fixture"]);
+    const poolId = proj.project?.id ?? proj.pool?.id ?? proj.id;
+    const task = runCli(["task", "create", "--title", "Acceptance Task", "--pool", poolId, "--status", "doing", "--no-bind-space"]);
+    const taskId = task.task?.id ?? task.id;
+    runCli(["prompt", "create", "--title", "Acceptance Prompt", "--body", "Verify doctor parity"]);
+    const designDir = path.join(isolatedHome, "plugin-data", "paseo-project-notes", "designs", "dsn-acc00001", "acc-demo");
+    mkdirSync(designDir, { recursive: true });
+    writeFileSync(path.join(designDir, "design.json"), JSON.stringify({
+      version: 1, title: "Acceptance Design", kind: "prototype",
+      artboards: [{ id: "home", title: "01 Home", file: "home.html", width: 1440, height: 900 }],
+    }));
+    writeFileSync(path.join(designDir, "home.html"), "<!doctype html><h1>Acceptance</h1>");
+    writeFileSync(
+      path.join(designDir, "workflow.json"),
+      JSON.stringify({
+        version: 1,
+        state: "approved",
+        workingVersion: "v1.0",
+        activeBaseline: "v1.0",
+        updatedAt: "2026-06-01T00:00:00.000Z",
+        decisions: [
+          {
+            id: "d-accgate1",
+            title: "Acceptance Fixture Decision",
+            options: [{ id: "opt-a", label: "Keep separated storage", recommended: true }],
+            status: "resolved",
+            chosenOptionId: "opt-a",
+            actor: "user",
+            createdAt: "2026-06-01T00:00:00.000Z",
+            resolvedAt: "2026-06-01T00:00:00.000Z",
+          },
+        ],
+        pendingChanges: [],
+        baselines: [],
+      }, null, 2),
+      "utf8",
+    );
+    runCli(["link", "add", "--relation", "design_task", "--from", "dsn-acc00001/acc-demo", "--to", taskId]);
+    const rec = runCli(["entity", "reconcile"]);
+    const parsed = runCli(["doctor"]);
+    const ok = Boolean(
+      parsed
+      && parsed.dbExists === true
+      && parsed.passed === true
+      && parsed.summary?.fail === 0
+      && (parsed.checks?.length ?? 0) >= 12
+      && rec.ok === true
+      && rec.ftsCount >= 4
+      && rec.edgeCount >= 1,
+    );
+    console.log(`Doctor JSON verified: dbExists=${parsed.dbExists}, passed=${parsed.passed}, checks=${parsed.checks?.length ?? 0}, reconcile fts=${rec.ftsCount} edges=${rec.edgeCount}`);
     console.log(`--- [${ok ? "PASS" : "FAIL"}] ${name} (${((Date.now() - start) / 1000).toFixed(1)}s) ---`);
     return { name, ok, ms: Date.now() - start };
   } catch (err) {
@@ -117,15 +164,39 @@ function runDoctorCliStep() {
   }
 }
 
+function resolveObscuraBinary() {
+  const localBin = path.join(homedir(), ".local", "bin", "obscura");
+  if (existsSync(localBin)) return localBin;
+  const whichRes = spawnSync("which", ["obscura"], { encoding: "utf8" });
+  if (whichRes.status === 0 && whichRes.stdout.trim()) return whichRes.stdout.trim();
+  return null;
+}
+
+async function stopChildProcess(proc) {
+  if (!proc || proc.exitCode !== null || proc.killed) return;
+  await new Promise((resolve) => {
+    const timer = setTimeout(() => {
+      try { proc.kill("SIGKILL"); } catch {}
+      resolve();
+    }, 2000);
+    proc.once("exit", () => {
+      clearTimeout(timer);
+      resolve();
+    });
+    try { proc.kill("SIGTERM"); } catch { clearTimeout(timer); resolve(); }
+  });
+}
+
 async function runObscuraVisualGate() {
   const name = "Obscura Dual-Viewport Visual Gate (AC-U5)";
   const start = Date.now();
   console.log(`\n=== [STEP] ${name} ===`);
-  const obscuraBin = path.join(homedir(), ".local", "bin", "obscura");
+  const obscuraBin = resolveObscuraBinary();
   const fontDir = path.join(homedir(), ".local", "share", "obscura-fonts");
-  if (!existsSync(obscuraBin)) {
-    console.log("Obscura binary not installed at ~/.local/bin/obscura; skipping headless visual check.");
-    return { name, ok: true, ms: Date.now() - start };
+  if (!obscuraBin) {
+    console.error("Obscura binary not found (~/.local/bin/obscura or PATH). Install Obscura or pass --skip-visual explicitly.");
+    console.log(`--- [FAIL] ${name} ---`);
+    return { name, ok: false, ms: Date.now() - start };
   }
   const distDir = path.join(root, "preview", "dist");
   const { chromium } = createRequire(path.join(root, "package.json"))("@playwright/test");
@@ -147,7 +218,15 @@ async function runObscuraVisualGate() {
 
   const args = ["serve", "--port", String(cdpPort), "--allow-private-network"];
   if (existsSync(fontDir)) args.push("--font-dir", fontDir);
-  const proc = spawn(obscuraBin, args, { stdio: ["ignore", "pipe", "pipe"] });
+  const proc = spawn(obscuraBin, args, { stdio: "ignore" });
+  const onSignal = () => {
+    try { proc.kill("SIGTERM"); } catch {}
+    staticServer.closeAllConnections?.();
+    staticServer.close();
+    process.exit(130);
+  };
+  process.once("SIGINT", onSignal);
+  process.once("SIGTERM", onSignal);
 
   let browser;
   try {
@@ -165,9 +244,14 @@ async function runObscuraVisualGate() {
     const views = [
       { id: "desktop-dark-detail", w: 1440, h: 900, url: `${origin}/?lang=zh-CN&theme=dark&viewport=desktop&chrome=0&view=tree&itemId=00000000-0000-4000-8000-000000000005` },
       { id: "desktop-light-designs", w: 1440, h: 900, url: `${origin}/?lang=zh-CN&theme=light&viewport=desktop&chrome=0&view=designs` },
+      { id: "desktop-dark-search", w: 1440, h: 900, requireTestId: "global-entity-search-modal", requireItemPrefix: "entity-search-hit-", url: `${origin}/?lang=zh-CN&theme=dark&viewport=desktop&chrome=0&overlay=search` },
+      { id: "desktop-light-graph", w: 1440, h: 900, requireTestId: "cross-tree-graph-modal", requireItemPrefix: "graph-task-", url: `${origin}/?lang=zh-CN&theme=light&viewport=desktop&chrome=0&overlay=graph` },
       { id: "phone-dark-detail", w: 390, h: 844, url: `${origin}/?lang=zh-CN&theme=dark&viewport=phone&chrome=0&view=tree&itemId=00000000-0000-4000-8000-000000000005` },
       { id: "phone-light-designs", w: 390, h: 844, url: `${origin}/?lang=zh-CN&theme=light&viewport=phone&chrome=0&view=designs` },
+      { id: "phone-dark-search", w: 390, h: 844, requireTestId: "global-entity-search-modal", requireItemPrefix: "entity-search-hit-", url: `${origin}/?lang=zh-CN&theme=dark&viewport=phone&chrome=0&overlay=search` },
+      { id: "phone-light-graph", w: 390, h: 844, requireTestId: "cross-tree-graph-modal", requireItemPrefix: "graph-task-", url: `${origin}/?lang=zh-CN&theme=light&viewport=phone&chrome=0&overlay=graph` },
     ];
+    if (screenshotsDir) mkdirSync(screenshotsDir, { recursive: true });
     let allOk = true;
     for (const v of views) {
       const ctx = await browser.newContext({ viewport: { width: v.w, height: v.h }, deviceScaleFactor: 2, locale: "zh-CN" });
@@ -175,8 +259,15 @@ async function runObscuraVisualGate() {
       const pageErrors = [];
       page.on("pageerror", (e) => pageErrors.push(String(e)));
       await page.goto(v.url, { waitUntil: "domcontentloaded" });
-      await page.waitForTimeout(700);
-      const metrics = await page.evaluate(() => {
+      if (v.requireItemPrefix) {
+        await page.waitForSelector(`[data-testid^="${v.requireItemPrefix}"]`, { timeout: 15000 }).catch(() => null);
+      } else {
+        await page.waitForTimeout(750);
+      }
+      if (screenshotsDir) {
+        await page.screenshot({ path: path.join(screenshotsDir, `${v.id}.png`) });
+      }
+      const metrics = await page.evaluate(({ requireTestId, requireItemPrefix }) => {
         const overflowX = Math.max(0, document.documentElement.scrollWidth - window.innerWidth);
         const inputs = [...document.querySelectorAll("input, textarea")];
         const smallInputs = inputs.filter((el) => {
@@ -187,10 +278,19 @@ async function runObscuraVisualGate() {
         const bodyText = document.body.innerText || "";
         const hasAuthorityRefs = bodyText.includes("参考资料") || bodyText.includes("authorityRefs");
         const hasNoteFiles = bodyText.includes("提及文件") || bodyText.includes("NoteFiles");
-        return { overflowX, smallInputs, hasAuthorityRefs, hasNoteFiles, textLen: bodyText.trim().length };
-      });
-      const ok = pageErrors.length === 0 && metrics.overflowX === 0 && metrics.smallInputs === 0 && !metrics.hasAuthorityRefs && !metrics.hasNoteFiles && metrics.textLen > 20;
-      console.log(`  [${ok ? "PASS" : "FAIL"}] ${v.id} (${v.w}x${v.h}): overflowX=${metrics.overflowX} smallInputs=${metrics.smallInputs} pageErrors=${pageErrors.length}`);
+        const modalPresent = requireTestId ? Boolean(document.querySelector(`[data-testid="${requireTestId}"]`)) : true;
+        const itemCount = requireItemPrefix ? document.querySelectorAll(`[data-testid^="${requireItemPrefix}"]`).length : 1;
+        return { overflowX, smallInputs, hasAuthorityRefs, hasNoteFiles, textLen: bodyText.trim().length, modalPresent, itemCount };
+      }, { requireTestId: v.requireTestId ?? null, requireItemPrefix: v.requireItemPrefix ?? null });
+      const ok = pageErrors.length === 0
+        && metrics.overflowX === 0
+        && metrics.smallInputs === 0
+        && !metrics.hasAuthorityRefs
+        && !metrics.hasNoteFiles
+        && metrics.textLen > 20
+        && metrics.modalPresent
+        && metrics.itemCount > 0;
+      console.log(`  [${ok ? "PASS" : "FAIL"}] ${v.id} (${v.w}x${v.h}): overflowX=${metrics.overflowX} smallInputs=${metrics.smallInputs} modal=${metrics.modalPresent} items=${metrics.itemCount} pageErrors=${pageErrors.length}`);
       if (!ok) allOk = false;
       await ctx.close();
     }
@@ -201,8 +301,11 @@ async function runObscuraVisualGate() {
     console.log(`--- [FAIL] ${name} ---`);
     return { name, ok: false, ms: Date.now() - start };
   } finally {
+    process.off("SIGINT", onSignal);
+    process.off("SIGTERM", onSignal);
     await browser?.close().catch(() => undefined);
-    proc.kill("SIGTERM");
+    await stopChildProcess(proc);
+    staticServer.closeAllConnections?.();
     staticServer.close();
   }
 }
@@ -216,6 +319,9 @@ results.push(
     "tests/acceptance-criteria.test.ts",
     "tests/acceptance-ui.test.tsx",
     "tests/design-version-tree-and-b2.test.ts",
+    "tests/entity-node-projection.test.ts",
+    "tests/entity-graph-ui.test.tsx",
+    "tests/live-review-feedback.test.ts",
   ]),
 );
 results.push(runDoctorCliStep());

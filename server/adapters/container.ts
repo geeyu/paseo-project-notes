@@ -36,6 +36,7 @@ import {
   type ResolvedAgentIdentity,
 } from "../paseo-host-gateway";
 import { DesignCatalogProjection } from "../projections/design-catalog-projection";
+import { EntityNodeProjection } from "../projections/entity-node-projection";
 import { SpaceContextProjection } from "../projections/space-context-projection";
 import { PromptStore } from "../prompt-store";
 import { QuickPrompts } from "../quick";
@@ -136,6 +137,7 @@ export interface PluginContainer {
   readonly designs: DesignStatusService;
   readonly workspaceTitles: WorkspaceTitleCache;
   readonly designCatalogProjection: DesignCatalogProjection;
+  readonly entityNodeProjection: EntityNodeProjection;
   readonly spaceContextProjection: SpaceContextProjection;
   readonly taskService: TaskService;
   readonly poolService: PoolService;
@@ -215,7 +217,11 @@ export function createPluginContainer(
   let unloading = false;
   const workspaceTitles = getDefaultWorkspaceTitleCache();
   const designCatalogProjection = new DesignCatalogProjection();
+  const entityNodeProjection = new EntityNodeProjection({ dataRoot, stateBus });
   const spaceContextProjection = new SpaceContextProjection(designCatalogProjection);
+  const stopEntityDirtySub = stateBus.subscribe("*", () => {
+    entityNodeProjection.markDirty();
+  });
 
   const launches = new LaunchService(store, projects, undefined, {
     workflows,
@@ -664,6 +670,7 @@ export function createPluginContainer(
 
   const dispose = async (): Promise<void> => {
     unloading = true;
+    stopEntityDirtySub();
     walWatcher.stop();
     for (const off of stopHooks.splice(0)) {
       try { off(); } catch { /* already released */ }
@@ -723,6 +730,7 @@ export function createPluginContainer(
     designs,
     workspaceTitles,
     designCatalogProjection,
+    entityNodeProjection,
     spaceContextProjection,
     taskService,
     poolService,

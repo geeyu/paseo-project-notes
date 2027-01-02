@@ -523,6 +523,16 @@ export const LABELS_ZH = {
   shortcutsEsc: "关闭浮层 / 退出当前模式", // i18n-ignore
   commentsAll: "全部", // i18n-ignore
   noMatchingComments: "当前筛选下暂无批注", // i18n-ignore
+  liveReviewBadge: "实时同步", // i18n-ignore
+  liveReviewConnecting: "连接中…", // i18n-ignore
+  liveReviewOffline: "离线只读", // i18n-ignore
+  liveReviewArtboardLabel: "关联画板", // i18n-ignore
+  liveReviewAuthorPlaceholder: "署名（可选）", // i18n-ignore
+  liveReviewBodyPlaceholder: "写下评审批注，实时回流桌面画布…", // i18n-ignore
+  liveReviewSubmit: "发送批注", // i18n-ignore
+  liveReviewSending: "发送中…", // i18n-ignore
+  liveReviewSent: "已实时同步回桌面画布", // i18n-ignore
+  liveReviewFailed: "发送失败，请重试", // i18n-ignore
   moreControls: "更多控制", // i18n-ignore
   langSwitch: "EN",
   langSwitchTitle: "Switch to English",
@@ -659,6 +669,16 @@ export const LABELS_EN: ShareLabels = {
   shortcutsEsc: "Close overlay / exit mode",
   commentsAll: "All",
   noMatchingComments: "No comments match this filter",
+  liveReviewBadge: "Live sync",
+  liveReviewConnecting: "Connecting…",
+  liveReviewOffline: "Offline",
+  liveReviewArtboardLabel: "Artboard",
+  liveReviewAuthorPlaceholder: "Your name (optional)",
+  liveReviewBodyPlaceholder: "Write a review note — syncs live to Desktop Canvas…",
+  liveReviewSubmit: "Send note",
+  liveReviewSending: "Sending…",
+  liveReviewSent: "Synced to Desktop Canvas",
+  liveReviewFailed: "Failed to send, please retry",
   moreControls: "More controls",
   langSwitch: "中文", // i18n-ignore
   langSwitchTitle: "切换到中文", // i18n-ignore

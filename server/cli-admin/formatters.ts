@@ -101,6 +101,7 @@ export const ADMIN_COMMANDS = new Set([
   "design",
   "space",
   "link",
+  "entity",
   "migrate",
   "cleanup",
   "reconcile",

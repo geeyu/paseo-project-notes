@@ -523,5 +523,6 @@
   "versionForkShort": "分叉",
   "mobileForkFromLabel": "基于 {{version}} 创建新分支",
   "mobilePresetDiagram": "图表",
-  "mobileEditArtboard": "重命名 / 改宽"
+  "mobileEditArtboard": "重命名 / 改宽",
+  "overviewOpenGraph": "关系图谱"
 }

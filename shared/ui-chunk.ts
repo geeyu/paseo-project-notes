@@ -4,6 +4,7 @@ export const getClientChunk = createClientChunkRpc("project-notes.client-chunk.g
   "gallery",
   "spaces",
   "board-tools",
+  "entity-graph",
   "cockpit",
   "dialogs",
   "canvas-shared",

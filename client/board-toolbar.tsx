@@ -86,6 +86,8 @@ export interface BoardToolbarProps {
   createDisabled: boolean;
   onCreate: () => void;
   onOpenMore: () => void;
+  onOpenEntitySearch?: () => void;
+  onOpenEntityGraph?: () => void;
   boardLayout?: boolean;
   onChangeBoardLayout?: (board: boolean) => void;
 }
@@ -207,6 +209,8 @@ export function BoardToolbar({
   createDisabled,
   onCreate,
   onOpenMore,
+  onOpenEntitySearch,
+  onOpenEntityGraph,
   boardLayout,
   onChangeBoardLayout,
 }: BoardToolbarProps) {
@@ -271,6 +275,45 @@ export function BoardToolbar({
       ) : null}
     </Pressable>
   );
+  const graphButton = onOpenEntityGraph ? (
+    <IconButton
+      theme={theme}
+      testID="toolbar-entity-graph-btn"
+      icon="Network"
+      compact={compact}
+      label={t("entityGraph.graphTrigger")}
+      onPress={onOpenEntityGraph}
+    />
+  ) : null;
+  const cmdKButton = !compact && onOpenEntitySearch ? (
+    <Pressable
+      testID="toolbar-entity-search-btn"
+      accessibilityRole="button"
+      accessibilityLabel={t("entityGraph.searchTrigger")}
+      onPress={onOpenEntitySearch}
+      hitSlop={{ top: 6, bottom: 6, left: 4, right: 4 }}
+      style={state => {
+        const { pressed, hovered } = hoverable(state);
+        return {
+          flexDirection: "row",
+          alignItems: "center",
+          flexShrink: 0,
+          gap: 5,
+          minHeight: control.md,
+          paddingHorizontal: space.sm,
+          borderRadius: radius.md,
+          borderWidth: hairline,
+          borderColor: hovered ? colors.foregroundMuted : colors.border,
+          backgroundColor: pressed || hovered ? colors.surface2 : colors.surface1,
+        };
+      }}
+    >
+      <Icon name="Search" size={iconSize.sm} color={colors.foregroundMuted} />
+      <Text style={{ ...NO_WRAP_LABEL, color: colors.foregroundMuted, fontSize: fontSize.meta, fontWeight: "600" }}>
+        ⌘K
+      </Text>
+    </Pressable>
+  ) : null;
   const moreButton = <IconButton theme={theme} icon="Ellipsis" compact={compact} label={t("board.more")} onPress={onOpenMore} />;
   const toolbarBorder = isSpacesView || (!filterBarOpen && !hasCollapsedActiveBar);
 
@@ -426,6 +469,8 @@ export function BoardToolbar({
         )}
       </View>
       <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: space.xs + 2, flexShrink: 0, marginLeft: "auto" as never }}>
+        {cmdKButton}
+        {graphButton}
         {boardLayoutToggle}
         {isSpacesView ? null : filterButton}
         {sync}

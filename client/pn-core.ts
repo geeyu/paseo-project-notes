@@ -6,6 +6,7 @@ import * as clientChunk from "../shared/client-chunk";
 import * as composer from "../shared/composer";
 import * as deferredRpc from "../shared/deferred-rpc";
 import * as displayLabels from "../shared/display-labels";
+import * as entityGraph from "../shared/entity-graph";
 import * as files from "../shared/files";
 import * as i18n from "../shared/i18n";
 import * as launch from "../shared/launch";
@@ -119,6 +120,7 @@ export const PN_CORE_MODULES: Readonly<Record<string, Record<string, unknown>>> 
   "@pn/core/command-registry": asSharedModule(commandRegistry),
   "@pn/core/search": asSharedModule(search),
   "@pn/core/composer": asSharedModule(composer),
+  "@pn/core/entity-graph": asSharedModule(entityGraph),
 });
 
 /** Mounts every `@pn/core/*` virtual module into `runtime-slots` so lazy chunks share one copy with `boot`. */

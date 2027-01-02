@@ -116,6 +116,8 @@ describe("composer contributions", () => {
       ["open-notes", "global"],
       ["open-project-notes", "workspace"],
       ["open-prompts", "agent"],
+      ["open-entity-search", "global"],
+      ["open-entity-graph", "global"],
       ["toggle-space-cockpit", "workspace"],
       ["toggle-project-sidebar", "global"],
     ]);
@@ -123,6 +125,8 @@ describe("composer contributions", () => {
       ["open-notes", "open-notes"],
       ["open-project-notes", "open-project-notes"],
       ["open-prompts", "open-prompts"],
+      ["open-entity-search", "open-entity-search"],
+      ["open-entity-graph", "open-entity-graph"],
       ["toggle-project-sidebar", "toggle-project-sidebar"],
     ]);
     const workspaceLayout = { open: vi.fn() };

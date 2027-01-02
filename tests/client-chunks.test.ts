@@ -44,6 +44,7 @@ import { DESIGN_DESKTOP_CHUNK } from "../shared/generated/design-desktop-chunk-m
 import { DESIGN_DESKTOP_MODES_CHUNK } from "../shared/generated/design-desktop-modes-chunk-manifest";
 import { DESIGN_MOBILE_CHUNK } from "../shared/generated/design-mobile-chunk-manifest";
 import { DIALOGS_CHUNK } from "../shared/generated/dialogs-chunk-manifest";
+import { ENTITY_GRAPH_CHUNK } from "../shared/generated/entity-graph-chunk-manifest";
 import { GALLERY_CHUNK } from "../shared/generated/gallery-chunk-manifest";
 import { IFRAME_DESKTOP_CHUNK } from "../shared/generated/iframe-desktop-chunk-manifest";
 import { IFRAME_PREVIEW_CHUNK } from "../shared/generated/iframe-preview-chunk-manifest";
@@ -68,6 +69,7 @@ const manifests: Record<string, { name: string; hash: string; api: number; bytes
   gallery: GALLERY_CHUNK,
   spaces: SPACES_CHUNK,
   "board-tools": BOARD_TOOLS_CHUNK,
+  "entity-graph": ENTITY_GRAPH_CHUNK,
   cockpit: COCKPIT_CHUNK,
   dialogs: DIALOGS_CHUNK,
   "canvas-shared": CANVAS_SHARED_CHUNK,
@@ -90,6 +92,7 @@ const CHUNK_BYTE_BUDGETS: Record<string, number> = {
   gallery: 135_000,
   spaces: 60_000,
   "board-tools": 115_000,
+  "entity-graph": 120_000,
   cockpit: 110_000,
   dialogs: 300_000,
   "canvas-shared": 175_000,
@@ -1055,7 +1058,7 @@ describe("client chunks", () => {
     //    bundle 100% of their own referenced keys (including `_one` / `_other` plural variants) AND (for design hosts)
     //    100% of canvas-shared / design-desktop / design-desktop-modes / design-mobile / canvas shared keys.
     const hostChunkCatalogs = new Map<string, { en: Catalog; "zh-CN": Catalog }>();
-    for (const chunkName of ["ui", "gallery", "spaces", "board-tools", "cockpit", "dialogs", "prompt"] as const) {
+    for (const chunkName of ["ui", "gallery", "spaces", "board-tools", "entity-graph", "cockpit", "dialogs", "prompt"] as const) {
       const chunk = chunks.find(c => c.name === chunkName)!;
       const [{ code }, ownInputs] = await Promise.all([renderChunk(chunk), bundleInputs(chunk.entry, chunk.name)]);
       const captured = evalChunkCatalogs(code);

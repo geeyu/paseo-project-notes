@@ -1037,10 +1037,10 @@ describe("B2 Slice: Independent Designs, Version Fork Tree, Zero-AI Creation & A
       await admin.mutateLink({ action: "unlink", relation: "design_project", fromType: "design", fromId: dSpaceRef });
       expect((await links.snapshotIndex()).projectByDesign.get(dSpaceRef)).toBeUndefined();
 
-      // A-P1-4b + Pillar C: runDataDoctor catches all SSOT & schema drift classes cleanly (11/11 pass when clean)
+      // A-P1-4b + Pillar C + v0.26 FTS5 parity: runDataDoctor catches all SSOT & schema drift classes cleanly (12/12 pass when clean)
       const cleanDoctor = runDataDoctor(env);
       expect(cleanDoctor.passed).toBe(true);
-      expect(cleanDoctor.summary).toEqual({ pass: 11, warn: 0, fail: 0 });
+      expect(cleanDoctor.summary).toEqual({ pass: 12, warn: 0, fail: 0 });
 
       const db = openUnifiedDb(dataRoot, env);
       // 1) Invalid disk workflow.json schema (SSOT check)

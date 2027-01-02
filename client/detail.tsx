@@ -3,11 +3,12 @@ import { currentLanguage } from "../shared/i18n";
 import { useRpc, type PluginWorkspaceLayout } from "@getpaseo/plugin/client";
 import { useQuery } from "@tanstack/react-query";
 import type { PluginTheme } from "@getpaseo/plugin";
-import { cloneElement, useEffect, useMemo, useRef, useState, type ReactElement } from "react";
+import { cloneElement, useEffect, useMemo, useRef, useState, type ComponentType, type ReactElement } from "react";
 import { Icon, useToast } from "@getpaseo/plugin/client/ui";
 import { Pressable, Text, View } from "react-native";
 import { INBOX_PROJECT_ID, readHistoryRpc, readTaskContextRpc, writeBoardRpc, type BoardItem, type BoardProject } from "../shared/board";
 import { effectiveItemPoolId, sanitizeDisplayTitle } from "../shared/display-labels";
+import { formatEntityUid, type EntityNode } from "../shared/entity-graph";
 import { designLibraryCreateBlankRpc, designLibraryListRpc, designLibraryUpdateMetaRpc } from "../shared/report-rpc";
 import { ancestorChain, collectDescendantIds } from "../shared/tree";
 import { Banner, Button, Chip, aria, clampedPillLabel, control, dcProps, errorMessage, fontSize, hairline, hoverable, iconSize, radius, space, toneColor } from "./kit";
@@ -82,6 +83,7 @@ export function NoteDetail({
   hideEdit = false, onBindWorkspace, onUnbindWorkspace, onStart, onProfileChange, onOpenSession, onManage: _onManage,
   onPromoteToTask, onPromoteToDesign, spaceInfo = null, spacePages, onOpenSpace, primaryFooter = false, allItems,
   onOpenItem, onCreateSubtask, onQuickCreateSubtask, onReparent, onPromote, onDemote, onNestedOverlayChange,
+  EntityBacklinksPanel, onOpenEntityNode, onOpenEntityGraph,
 }: {
   theme: PluginTheme; item: BoardItem; project: Pick<BoardProject, "id" | "name" | "path" | "retired">; actions: NoteActions; busy: boolean; compact: boolean; hostId: string;
   onRestoreVersion?: (revision: number) => void; onRepairHistory?: (revision: number) => Promise<boolean>;
@@ -99,6 +101,16 @@ export function NoteDetail({
   onReparent?: (target: BoardItem, nextParentId: string | null) => Promise<boolean> | void;
   onPromote?: (target: BoardItem) => void; onDemote?: (target: BoardItem, orderedSiblingIds?: readonly string[]) => void;
   onNestedOverlayChange?: (open: boolean) => void;
+  EntityBacklinksPanel?: ComponentType<{
+    theme: PluginTheme;
+    hostId: string;
+    uid: string;
+    compact: boolean;
+    onOpenNode?: (node: EntityNode) => void;
+    onOpenGraph?: (uid: string) => void;
+  }>;
+  onOpenEntityNode?: (node: EntityNode) => void;
+  onOpenEntityGraph?: (uid: string) => void;
 }) {
   const { colors } = theme, trashed = item.deletedAt !== null;
   const [activityOpen, setActivityOpen] = useState(false);
@@ -470,13 +482,23 @@ export function NoteDetail({
         </View>
       ) : null}
 
-      {/* L2 Folded Activity: Sessions & Revision Snapshots */}
-      {launches || item.historyCount ? (
+      {/* L2 Folded Activity: Bidirectional Backlinks, Unified Timeline, Sessions & Revision Snapshots */}
+      {launches || item.historyCount || EntityBacklinksPanel ? (
         <TaskActivityFoldFrame
           theme={theme} open={activityOpen} compact={compact} summary={activitySummary}
           foldTestID="detail-activity-fold" toggleTestID="detail-activity-fold-toggle" bodyTestID="detail-activity-fold-body"
           onToggle={() => setActivityOpen(v => !v)}
         >
+          {EntityBacklinksPanel && !trashed ? (
+            <EntityBacklinksPanel
+              theme={theme}
+              hostId={hostId}
+              uid={formatEntityUid(item.kind === "prompt" ? "prompt" : "task", item.id)}
+              compact={compact}
+              onOpenNode={onOpenEntityNode}
+              onOpenGraph={onOpenEntityGraph}
+            />
+          ) : null}
           {launches ? (
             <LaunchHistory
               theme={theme} links={launches} itemId={item.id} hostId={hostId} sourceProjectId={item.projectId} repoId={item.repoId ?? null}

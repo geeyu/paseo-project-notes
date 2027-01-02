@@ -217,7 +217,7 @@ export interface BoardActionsContextValue {
   instantStartSpace(): Promise<void>;
   openAgent?: (agentId: string) => void;
   openWorkspace(workspaceId: string): void;
-  openPromptsScreen(): void;
+  openPromptsScreen(query?: string | null): void;
   openSpaceCockpitEntry(opts?: { tab?: "space" | "global"; workspaceId?: string | null }): void;
   openDesign(itemId: string, artboardId?: string | null, slug?: string | null, designKey?: string | null): void;
   openDesignArtboard(itemId: string, artboardId: string, slug?: string | null, designKey?: string | null): void;
@@ -270,6 +270,8 @@ export interface BoardOverlayContextValue {
   openQuickPrompts(): void;
   openLaunch(item: BoardItem): void;
   openOnboarding(): void;
+  openEntitySearch(): void;
+  openEntityGraph(focusUid?: string | null): void;
   openBoardMenu(): void;
   openViewMenu(): void;
   openDetailMenu(): void;
@@ -386,7 +388,7 @@ export function BoardProvider({
     instantStartSpace: () => actionsRef.current.instantStartSpace(),
     get openAgent() { return actionsRef.current.openAgent; },
     openWorkspace: workspaceId => actionsRef.current.openWorkspace(workspaceId),
-    openPromptsScreen: () => actionsRef.current.openPromptsScreen(),
+    openPromptsScreen: query => actionsRef.current.openPromptsScreen(query),
     openSpaceCockpitEntry: opts => actionsRef.current.openSpaceCockpitEntry(opts),
     openDesign: (itemId, artboardId, slug, designKey) => actionsRef.current.openDesign(itemId, artboardId, slug, designKey),
     openDesignArtboard: (itemId, artboardId, slug, designKey) => actionsRef.current.openDesignArtboard(itemId, artboardId, slug, designKey),
